@@ -31,7 +31,8 @@ Keep one average per day, and recompute old results from prices.
 - `daily_sentiment` holds one permanent row per ticker per day. It is written before articles are pruned.
 - `prediction_log` stores the last close the model saw, both prices behind each result, and a model version.
 - The scheduler is the only writer. Viewing a page no longer logs a signal.
-- Migrations live in `migrations/` and are applied once, under a lock, when the app starts.
+- Migrations live in `migrations/` and are applied once, under a lock, when the app starts on the server.
+  They need `RUN_MIGRATIONS=1`, set only in `docker-compose.yml`, so a laptop tunnelled to production can't apply them early.
 
 ### Consequences
 

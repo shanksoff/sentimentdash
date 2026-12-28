@@ -39,6 +39,7 @@ services:
     env_file: .env
     environment:
       POSTGRES_HOST: postgres
+      RUN_MIGRATIONS: "1"   # only the server may change the database schema
     depends_on:
       postgres:
         condition: service_healthy
@@ -56,6 +57,7 @@ services:
     env_file: .env
     environment:
       POSTGRES_HOST: postgres
+      RUN_MIGRATIONS: "1"   # only the server may change the database schema
     depends_on:
       postgres:
         condition: service_healthy
