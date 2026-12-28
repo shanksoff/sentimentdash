@@ -48,6 +48,43 @@ def fetch_recent_headlines(conn, symbol: str, limit: int = 7) -> list[dict]:
         return [dict(r) for r in cur.fetchall()]
 
 
+def fetch_top_headlines(conn, symbol: str, day: date | None = None, limit: int = 6) -> list[dict]:
+    """
+    The headlines that moved the mood most: on one day, or over the latest
+    three days with news. The same story from two feeds is listed once.
+    """
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            """
+            WITH scored AS (
+                -- Google News adds " - Publisher" to every title
+                SELECT CASE WHEN right(ra.headline, length(ra.source) + 3) = ' - ' || ra.source
+                            THEN left(ra.headline, -(length(ra.source) + 3))
+                            ELSE ra.headline END AS headline,
+                       ra.url, ra.source, ra.published_at, sr.score, sr.summary,
+                       (ra.published_at AT TIME ZONE 'UTC')::date AS day
+                FROM sentiment_results sr
+                JOIN rss_articles ra ON ra.id = sr.article_id
+                WHERE sr.ticker = %(symbol)s AND ra.published_at IS NOT NULL
+            ),
+            chosen AS (
+                SELECT * FROM scored
+                WHERE day = %(day)s
+                   OR (%(day)s::date IS NULL
+                       AND day IN (SELECT DISTINCT day FROM scored ORDER BY day DESC LIMIT 3))
+            ),
+            stories AS (
+                SELECT DISTINCT ON (lower(headline)) * FROM chosen ORDER BY lower(headline), published_at
+            )
+            SELECT headline, url, source, published_at, score, summary FROM stories
+            ORDER BY abs(score - 5.5) DESC, published_at DESC
+            LIMIT %(limit)s
+            """,
+            {"symbol": symbol, "day": day, "limit": limit},
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
 def rollup_daily_sentiment(conn, symbol: str | None = None) -> int:
     """
     Save each day's average mood permanently. Must run before pruning.

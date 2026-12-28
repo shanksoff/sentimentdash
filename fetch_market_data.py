@@ -59,6 +59,8 @@ def build_income_statement(ticker_obj) -> list | None:
                     return None
             total_revenue = g("Total Revenue")
             net_income = g("Net Income")
+            if total_revenue is None and net_income is None:
+                continue  # Yahoo pads the oldest year with blanks
             eps = g("Diluted EPS") or g("Basic EPS")
             net_profit_margin = (
                 round(net_income / total_revenue, 6)

@@ -6,6 +6,7 @@ Endpoints
 ---------
 GET /api/price/{ticker}                  Daily OHLCV data
 GET /api/sentiment/{ticker}              Recent scored articles + full daily mood history
+GET /api/headlines/{ticker}?date=        Headlines that moved the mood most, latest or on one day
 GET /api/fundamentals/{ticker}           All key metrics + dividend data
 GET /api/income-statement/{ticker}       5-year income statement table
 GET /api/performance/{ticker}            Price change (1M / 3M / 6M / 12M)
@@ -51,6 +52,7 @@ from daily_data import (
     fetch_daily_sentiment,
     fetch_price_rows,
     fetch_recent_headlines,
+    fetch_top_headlines,
     rollup_daily_sentiment,
     signal_accuracy,
 )
@@ -190,7 +192,8 @@ def get_sentiment(ticker: str) -> dict:
             articles = [dict(r) for r in cur.fetchall()]
 
         daily = [
-            {"date": str(r["published_at"]), "score": round(float(r["score"]), 2)}
+            {"date": str(r["published_at"]), "score": round(float(r["score"]), 2),
+             "count": r["article_count"]}
             for r in reversed(fetch_daily_sentiment(conn, symbol))
         ]
 
@@ -204,6 +207,13 @@ def get_sentiment(ticker: str) -> dict:
                 log.info("bootstrap triggered for %s", symbol)
 
     return {"articles": articles, "daily": daily}
+
+
+@app.get("/api/headlines/{ticker}")
+def get_headlines(ticker: str, date: date | None = None) -> list[dict]:
+    """Strongest headlines from the latest three days with news, or from one day."""
+    with get_conn() as conn:
+        return fetch_top_headlines(conn, ticker.upper(), date)
 
 
 @app.get("/api/fundamentals/{ticker}")

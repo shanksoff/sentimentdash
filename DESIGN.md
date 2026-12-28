@@ -11,6 +11,7 @@ colors:            # light / dark
   bg:      { light: "#f5f5f7", dark: "#000000" }   # page
   card:    { light: "#ffffff", dark: "#1c1c1e" }   # raised surface
   inset:   { light: "#f5f5f7", dark: "#2c2c2e" }   # surface inside a card
+  raised:  { light: "#ffffff", dark: "#55555a" }   # selected segment of a control
   ink:     { light: "#1d1d1f", dark: "#f5f5f7" }   # text, selected pill
   muted:   { light: "#5f5f65", dark: "#a1a1a8" }   # secondary text
   line:    { light: "#e3e3e8", dark: "#38383c" }   # dividers, grid lines
@@ -148,11 +149,11 @@ Corners are continuous, like Apple's, with a normal rounded corner as the fallba
 
 **Stock row.** Name and ticker, small price line, price change, mood bar, signal. On phones, keep name, line and change.
 
-**Segmented control.** For ranges, sorting and tabs. Inset track with a raised `card` segment. Four options at most.
+**Segmented control.** For ranges, sorting and tabs. Inset track with a `raised` segment. Four options at most.
 
 **Accuracy bar.** Always drawn with a mark or a second bar showing the baseline.
 
-**AI panel.** Sits under the summary on a stock page and is labeled as AI-written, with the time it was generated.
+**AI panel.** Sits beside the headlines on the Overview tab and is labeled as AI-written, with the time it was generated.
 
 ### States every component needs
 
@@ -222,6 +223,7 @@ Target: WCAG 2.2 AA.
 
 - Not tested with real visitors yet. Before launch, watch five people answer "How is NVIDIA doing, and why?"
 - Not yet checked with a screen reader, or in Safari and Firefox.
+- Link previews are the same for every stock. Per-stock previews need the server to write the page's tags.
 - `corner-shape` is missing in some browsers, which show normal rounded corners.
 - The map has been checked with 25 stocks. More than about 40 will need grouping or filtering.
 - The mood limits (5.4 and 6.2) were chosen by eye from four weeks of data. Review them after three months of history.

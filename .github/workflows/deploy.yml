@@ -102,6 +102,10 @@ jobs:
         working-directory: frontend
         run: npm run lint
 
+      - name: Run tests
+        working-directory: frontend
+        run: npm test
+
   # ── Deploy ───────────────────────────────────────────────────
   deploy:
     name: Deploy to server

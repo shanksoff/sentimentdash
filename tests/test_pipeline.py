@@ -151,9 +151,34 @@ def test_status_sentiment_and_accuracy_shapes(api):
     with main.get_conn() as conn:
         main.rollup_daily_sentiment(conn)
     assert api.get("/api/status").json()["prices_as_of"] == "2026-12-24"
-    assert api.get("/api/sentiment/SPY").json()["daily"] == [{"date": "2026-12-24", "score": 8.0}]
+    assert api.get("/api/sentiment/SPY").json()["daily"] == [{"date": "2026-12-24", "score": 8.0, "count": 1}]
     acc = api.get("/api/prediction-accuracy/SPY").json()
     assert acc["total"] == 0 and acc["previous"]["model_version"] == "v1"
+
+
+def test_headlines_for_one_day_strongest_first_without_repeats(api):
+    add_article("SPY", "2026-12-20", 10, "u0", headline="Old and strong")
+    add_article("SPY", "2026-12-24", 5, "u1", headline="Quiet")
+    add_article("SPY", "2026-12-24", 1, "u2", headline="Crash")
+    add_article("SPY", "2026-12-24", 1, "u3", headline="CRASH - The Paper")
+    run_sql("UPDATE rss_articles SET source = 'The Paper' WHERE url = 'u3'")
+    day = api.get("/api/headlines/spy?date=2026-12-24").json()
+    assert [h["headline"].lower() for h in day] == ["crash", "quiet"]
+    assert day[0]["url"].startswith("u")
+    assert api.get("/api/headlines/SPY?date=2026-12-01").json() == []
+    assert api.get("/api/headlines/SPY?date=nonsense").status_code == 422
+    for i, d in enumerate(("2026-12-25", "2026-12-26")):
+        add_article("SPY", d, 6, f"v{i}", headline=f"New {i}")
+    assert "Old and strong" not in [h["headline"] for h in api.get("/api/headlines/SPY").json()]
+
+
+def test_income_statement_reads_revenue_and_skips_blank_years():
+    import datetime as dt
+    cols = [dt.datetime(2026, 1, 31), dt.datetime(2022, 1, 31)]
+    nan = float("nan")
+    fin = pd.DataFrame([[200.0, nan], [50.0, nan]], index=["Total Revenue", "Net Income"], columns=cols)
+    rows = fmd.build_income_statement(SimpleNamespace(financials=fin))
+    assert [(r["year"], r["total_revenue"], r["net_profit_margin"]) for r in rows] == [(2026, 200.0, 0.25)]
 
 
 def test_viewing_a_signal_does_not_write_to_the_log(api):
