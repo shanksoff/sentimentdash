@@ -4,11 +4,12 @@ FastAPI backend for the Stock Sentiment & Analytics Dashboard.
 
 Endpoints
 ---------
-GET /api/price/{ticker}                  3-month OHLCV daily data
-GET /api/sentiment/{ticker}              Last 30 days of scored articles
+GET /api/price/{ticker}                  Daily OHLCV data
+GET /api/sentiment/{ticker}              Recent scored articles + full daily mood history
 GET /api/fundamentals/{ticker}           All key metrics + dividend data
 GET /api/income-statement/{ticker}       5-year income statement table
-GET /api/performance/{ticker}            Relative perf (1M / 3M / 6M / 12M)
+GET /api/performance/{ticker}            Price change (1M / 3M / 6M / 12M)
+GET /api/status                          How fresh the data is
 GET /api/forecast/{ticker}               Auto-ARIMA 7-day price forecast
 GET /api/regression/{ticker}             Sentiment → return regression stats
 GET /api/prediction/{ticker}             Random Forest Watch/Hold/Avoid signal
@@ -31,7 +32,6 @@ from decimal import Decimal
 import json
 
 import psycopg2.extras
-import yfinance as yf
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
@@ -39,15 +39,25 @@ from pydantic import BaseModel
 
 from analysis_engine import generate_analysis, stream_chat_response
 from analytics import (
+    MODEL_VERSION,
     arima_forecast,
     binary_prediction,
     price_decomposition,
     rolling_correlation,
     sentiment_return_regression,
+    trailing_performance,
 )
-from database import close_pool, get_conn, init_pool
+from daily_data import (
+    fetch_daily_sentiment,
+    fetch_price_rows,
+    fetch_recent_headlines,
+    rollup_daily_sentiment,
+    signal_accuracy,
+)
+from database import close_pool, get_conn, init_pool, run_migrations
 from fetch_market_data import upsert_price_history, upsert_ticker
 from fetch_news import fetch_for_ticker
+from gemini_errors import is_account_problem
 from sentiment_engine import make_client, score_unscored
 
 log = logging.getLogger("uvicorn.error")
@@ -60,6 +70,8 @@ _bootstrapping: set[str] = set()
 _analysis_cache: dict[str, dict] = {}
 _ANALYSIS_TTL_SECONDS = 3600  # regenerate after 1 hour
 
+PRICE_STALE_DAYS = 4  # longer than any normal weekend + holiday
+
 
 def _bootstrap_sentiment(symbol: str) -> None:
     """Fetch news + score for a ticker with no sentiment data yet. Runs in a thread."""
@@ -71,6 +83,7 @@ def _bootstrap_sentiment(symbol: str) -> None:
         with get_conn() as conn:
             scored = score_unscored(conn, client, batch_size=100, ticker=symbol)
             log.info("bootstrap: scored %d articles for %s", scored, symbol)
+            rollup_daily_sentiment(conn, symbol)
     except Exception as exc:
         log.error("bootstrap failed for %s: %s", symbol, exc)
     finally:
@@ -84,6 +97,7 @@ def _bootstrap_sentiment(symbol: str) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_pool(minconn=2, maxconn=10)
+    run_migrations()
     log.info("DB connection pool ready.")
     yield
     close_pool()
@@ -114,45 +128,6 @@ def _dec_to_float(v):
     return float(v) if isinstance(v, Decimal) else v
 
 
-def _add_trading_days(start: date, n: int) -> date:
-    """Return the date that is `n` trading days (Mon-Fri) after `start`."""
-    d = start
-    added = 0
-    while added < n:
-        d += timedelta(days=1)
-        if d.weekday() < 5:
-            added += 1
-    return d
-
-
-def _log_prediction(symbol: str, result: dict) -> None:
-    """Insert today's prediction into prediction_log (once per ticker per day)."""
-    if result.get("error"):
-        return
-    signal = result.get("signal")
-    prob_up = result.get("prob_up")
-    horizon = result.get("horizon_days", 5)
-    if not signal or prob_up is None:
-        return
-    today = date.today()
-    outcome_date = _add_trading_days(today, horizon)
-    try:
-        with get_conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO prediction_log
-                        (ticker, signal_date, signal, prob_up, horizon_days, outcome_date)
-                    VALUES (%s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (ticker, signal_date) DO NOTHING
-                    """,
-                    (symbol, today, signal, prob_up, horizon, outcome_date),
-                )
-            conn.commit()
-    except Exception as exc:
-        log.warning("prediction log insert failed for %s: %s", symbol, exc)
-
-
 def _sanitise_row(row: dict) -> dict:
     return {k: _dec_to_float(v) for k, v in row.items()}
 
@@ -164,69 +139,20 @@ def _query_ticker(conn, symbol: str) -> dict | None:
     return _sanitise_row(dict(row)) if row else None
 
 
-def _compute_performance(symbol: str) -> dict:
-    ticker = yf.Ticker(symbol)
-    hist = ticker.history(period="1y")
-
-    def trailing_return(n_trading_days: int) -> float | None:
-        if len(hist) < n_trading_days:
-            return None
-        past = float(hist["Close"].iloc[-n_trading_days])
-        latest = float(hist["Close"].iloc[-1])
-        return round((latest - past) / past, 6) if past else None
-
-    return {
-        "perf_1m": trailing_return(21),
-        "perf_3m": trailing_return(63),
-        "perf_6m": trailing_return(126),
-        "perf_12m": trailing_return(250),
-    }
-
-
-def _cache_performance(symbol: str, perfs: dict) -> None:
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE tickers
-                SET perf_1m = %s, perf_3m = %s, perf_6m = %s, perf_12m = %s
-                WHERE symbol = %s
-                """,
-                (
-                    perfs["perf_1m"],
-                    perfs["perf_3m"],
-                    perfs["perf_6m"],
-                    perfs["perf_12m"],
-                    symbol,
-                ),
-            )
-        conn.commit()
-
-
 # ── Endpoints ────────────────────────────────────────────────────────────────
-
-
-def _fetch_price_rows(conn, symbol: str) -> list:
-    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        cur.execute(
-            "SELECT date, open, high, low, close, volume "
-            "FROM price_history WHERE ticker = %s ORDER BY date ASC",
-            (symbol,),
-        )
-        return cur.fetchall()
 
 
 @app.get("/api/price/{ticker}")
 def get_price(ticker: str) -> list[dict]:
-    """3-month OHLCV daily data. Refreshes if latest row is older than 1 day."""
+    """Daily OHLCV data. The scheduler keeps it fresh; this only steps in if it has fallen behind."""
     symbol = ticker.upper()
     with get_conn() as conn:
-        rows = _fetch_price_rows(conn, symbol)
-        stale = not rows or str(rows[-1]["date"]) < str(date.today())
+        rows = fetch_price_rows(conn, symbol)
+        stale = not rows or rows[-1]["date"] < date.today() - timedelta(days=PRICE_STALE_DAYS)
         if stale:
             try:
                 upsert_price_history(conn, symbol)
-                rows = _fetch_price_rows(conn, symbol)
+                rows = fetch_price_rows(conn, symbol)
             except Exception as exc:
                 log.warning("live price fetch failed for %s: %s", symbol, exc)
     return [_sanitise_row(dict(r)) for r in rows]
@@ -237,7 +163,7 @@ def get_sentiment(ticker: str) -> dict:
     """
     Returns:
       articles — 200 most recent scored articles for the news feed
-      daily    — per-day average sentiment for all 30 days (for chart dots)
+      daily    — per-day average mood, full history (for chart dots)
     If no data exists yet, fires a one-time background bootstrap (fetch + score).
     """
     symbol = ticker.upper()
@@ -263,21 +189,10 @@ def get_sentiment(ticker: str) -> dict:
             )
             articles = [dict(r) for r in cur.fetchall()]
 
-            # Daily aggregated scores for all 30 days — used for chart dots
-            cur.execute(
-                """
-                SELECT ra.published_at::date AS date,
-                       ROUND(AVG(sr.score)::numeric, 2) AS score
-                FROM sentiment_results sr
-                JOIN rss_articles ra ON ra.id = sr.article_id
-                WHERE sr.ticker = %s
-                  AND ra.published_at >= NOW() - INTERVAL '30 days'
-                GROUP BY ra.published_at::date
-                ORDER BY ra.published_at::date DESC
-                """,
-                (symbol,),
-            )
-            daily = [{"date": str(r["date"]), "score": float(r["score"])} for r in cur.fetchall()]
+        daily = [
+            {"date": str(r["published_at"]), "score": round(float(r["score"]), 2)}
+            for r in reversed(fetch_daily_sentiment(conn, symbol))
+        ]
 
     if not articles and not daily:
         with _bootstrap_lock:
@@ -337,57 +252,29 @@ def get_income_statement(ticker: str) -> list[dict]:
 
 @app.get("/api/performance/{ticker}")
 def get_performance(ticker: str) -> dict:
-    """Relative performance: 1M / 3M / 6M / 12M."""
+    """Price change over 1 / 3 / 6 / 12 months, computed from stored closes on every request."""
     symbol = ticker.upper()
-
     with get_conn() as conn:
-        row = _query_ticker(conn, symbol)
-        if row is None:
-            try:
-                upsert_ticker(conn, symbol)
-                row = _query_ticker(conn, symbol)
-            except Exception as exc:
-                log.warning("live yfinance fetch failed for %s: %s", symbol, exc)
+        rows = fetch_price_rows(conn, symbol)
+    if not rows:
+        raise HTTPException(status_code=404, detail=f"No price data for '{symbol}'.")
+    return trailing_performance(rows)
 
-    if row is None:
-        raise HTTPException(status_code=404, detail=f"Ticker '{symbol}' not found.")
 
-    result = {
-        "perf_1m": row.get("perf_1m"),
-        "perf_3m": row.get("perf_3m"),
-        "perf_6m": row.get("perf_6m"),
-        "perf_12m": row.get("perf_12m"),
+@app.get("/api/status")
+def get_status() -> dict:
+    """How fresh the data is, so the page can say so."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT (SELECT MAX(date) FROM price_history), (SELECT MAX(created_at) FROM sentiment_results)")
+            prices, scored = cur.fetchone()
+    return {
+        "prices_as_of": str(prices) if prices else None,
+        "sentiment_scored_at": scored.astimezone(timezone.utc).isoformat() if scored else None,
     }
 
-    if any(v is None for v in result.values()):
-        try:
-            perfs = _compute_performance(symbol)
-            _cache_performance(symbol, perfs)
-            result = perfs
-        except Exception as exc:
-            log.warning("performance computation failed for %s: %s", symbol, exc)
 
-    return result
-
-
-# ── Analytics helpers ────────────────────────────────────────────────────────
-
-
-def _fetch_sentiment_rows(conn, symbol: str) -> list:
-    """Minimal sentiment query used by analytics endpoints (score + date only)."""
-    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        cur.execute(
-            """
-            SELECT sr.score, ra.published_at
-            FROM sentiment_results sr
-            JOIN rss_articles ra ON ra.id = sr.article_id
-            WHERE sr.ticker = %s
-              AND ra.published_at >= NOW() - INTERVAL '30 days'
-            ORDER BY ra.published_at ASC
-            """,
-            (symbol,),
-        )
-        return [dict(r) for r in cur.fetchall()]
+# ── Analytics ────────────────────────────────────────────────────────────────
 
 
 @app.get("/api/regression/{ticker}")
@@ -395,8 +282,8 @@ def get_regression(ticker: str) -> dict:
     """Sentiment[t] → next-day log return[t+1] regression stats + scatter data."""
     symbol = ticker.upper()
     with get_conn() as conn:
-        price_rows = _fetch_price_rows(conn, symbol)
-        sent_rows = _fetch_sentiment_rows(conn, symbol)
+        price_rows = fetch_price_rows(conn, symbol)
+        sent_rows = fetch_daily_sentiment(conn, symbol)
 
     if not price_rows:
         raise HTTPException(status_code=404, detail=f"No price data for '{symbol}'.")
@@ -409,7 +296,7 @@ def get_forecast(ticker: str) -> dict:
     """Auto-ARIMA 7-day price forecast with 95 % confidence interval."""
     symbol = ticker.upper()
     with get_conn() as conn:
-        price_rows = _fetch_price_rows(conn, symbol)
+        price_rows = fetch_price_rows(conn, symbol)
 
     if len(price_rows) < 10:
         raise HTTPException(
@@ -429,8 +316,8 @@ def get_prediction(ticker: str) -> dict:
     """Random Forest 5-day up/down prediction → Watch / Hold / Avoid signal."""
     symbol = ticker.upper()
     with get_conn() as conn:
-        price_rows = _fetch_price_rows(conn, symbol)
-        sent_rows = _fetch_sentiment_rows(conn, symbol)
+        price_rows = fetch_price_rows(conn, symbol)
+        sent_rows = fetch_daily_sentiment(conn, symbol)
 
     if len(price_rows) < 20:
         raise HTTPException(
@@ -440,7 +327,6 @@ def get_prediction(ticker: str) -> dict:
 
     try:
         result = binary_prediction(price_rows, sent_rows)
-        threading.Thread(target=_log_prediction, args=(symbol, result), daemon=True).start()
         return result
     except Exception as exc:
         log.error("Prediction failed for %s: %s", symbol, exc)
@@ -449,57 +335,12 @@ def get_prediction(ticker: str) -> dict:
 
 @app.get("/api/prediction-accuracy/{ticker}")
 def get_prediction_accuracy(ticker: str) -> dict:
-    """Historical accuracy of Watch/Avoid signals for a ticker (Hold excluded)."""
+    """Track record of the current model, with the retired one kept alongside."""
     symbol = ticker.upper()
     with get_conn() as conn:
-        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(
-                """
-                SELECT signal, correct, signal_date, prob_up
-                FROM prediction_log
-                WHERE ticker = %s
-                  AND signal != 'Hold'
-                  AND correct IS NOT NULL
-                ORDER BY signal_date DESC
-                LIMIT 60
-                """,
-                (symbol,),
-            )
-            rows = [dict(r) for r in cur.fetchall()]
-
-    if not rows:
-        return {"total": 0, "correct": 0, "accuracy": None,
-                "watch_accuracy": None, "avoid_accuracy": None, "recent": []}
-
-    total = len(rows)
-    correct_count = sum(1 for r in rows if r["correct"])
-    accuracy = round(correct_count / total, 4) if total else None
-
-    watch_rows = [r for r in rows if r["signal"] == "Watch"]
-    avoid_rows = [r for r in rows if r["signal"] == "Avoid"]
-
-    return {
-        "total": total,
-        "correct": correct_count,
-        "accuracy": accuracy,
-        "watch_accuracy": (
-            round(sum(1 for r in watch_rows if r["correct"]) / len(watch_rows), 4)
-            if watch_rows else None
-        ),
-        "avoid_accuracy": (
-            round(sum(1 for r in avoid_rows if r["correct"]) / len(avoid_rows), 4)
-            if avoid_rows else None
-        ),
-        "recent": [
-            {
-                "date": str(r["signal_date"]),
-                "signal": r["signal"],
-                "correct": bool(r["correct"]),
-                "prob_up": float(r["prob_up"]),
-            }
-            for r in rows[:10]
-        ],
-    }
+        result = signal_accuracy(conn, symbol, MODEL_VERSION)
+        result["previous"] = signal_accuracy(conn, symbol, "v1")
+    return result
 
 
 @app.get("/api/decomposition/{ticker}")
@@ -507,7 +348,7 @@ def get_decomposition(ticker: str) -> dict:
     """STL decomposition of close price into trend, seasonal, and residual components."""
     symbol = ticker.upper()
     with get_conn() as conn:
-        price_rows = _fetch_price_rows(conn, symbol)
+        price_rows = fetch_price_rows(conn, symbol)
 
     if len(price_rows) < 20:
         raise HTTPException(
@@ -527,8 +368,8 @@ def get_rolling_correlation(ticker: str) -> dict:
     """Rolling Pearson correlation between daily sentiment and same-day price return."""
     symbol = ticker.upper()
     with get_conn() as conn:
-        price_rows = _fetch_price_rows(conn, symbol)
-        sent_rows = _fetch_sentiment_rows(conn, symbol)
+        price_rows = fetch_price_rows(conn, symbol)
+        sent_rows = fetch_daily_sentiment(conn, symbol)
 
     if len(price_rows) < 15:
         raise HTTPException(
@@ -557,8 +398,9 @@ def get_analysis(ticker: str) -> dict:
 
     # Gather all inputs in parallel (best-effort — missing data is handled gracefully)
     with get_conn() as conn:
-        price_rows = _fetch_price_rows(conn, symbol)
-        sent_rows = _fetch_sentiment_rows(conn, symbol)
+        price_rows = fetch_price_rows(conn, symbol)
+        sent_rows = fetch_daily_sentiment(conn, symbol)
+        headlines = fetch_recent_headlines(conn, symbol)
 
     forecast_data = None
     prediction_data = None
@@ -591,13 +433,15 @@ def get_analysis(ticker: str) -> dict:
             ticker=symbol,
             company_name=company_name,
             price_rows=price_rows,
-            sentiment_rows=sent_rows,
+            sentiment_rows=headlines,
             forecast=forecast_data,
             prediction=prediction_data,
         )
     except Exception as exc:
         log.error("AI analysis failed for %s: %s", symbol, exc)
-        raise HTTPException(status_code=500, detail="AI analysis generation failed.")
+        if is_account_problem(exc):
+            raise HTTPException(status_code=503, detail="The AI service is not available right now.")
+        raise HTTPException(status_code=502, detail="The AI service did not return a usable answer.")
 
     _analysis_cache[symbol] = {"data": result, "ts": datetime.now(timezone.utc)}
     return result
@@ -613,8 +457,9 @@ def post_chat(ticker: str, body: ChatRequest):
     symbol = ticker.upper()
 
     with get_conn() as conn:
-        price_rows = _fetch_price_rows(conn, symbol)
-        sent_rows = _fetch_sentiment_rows(conn, symbol)
+        price_rows = fetch_price_rows(conn, symbol)
+        sent_rows = fetch_daily_sentiment(conn, symbol)
+        headlines = fetch_recent_headlines(conn, symbol)
 
     forecast_data = None
     prediction_data = None
@@ -647,7 +492,7 @@ def post_chat(ticker: str, body: ChatRequest):
                 question=body.question,
                 company_name=company_name,
                 price_rows=price_rows,
-                sentiment_rows=sent_rows,
+                sentiment_rows=headlines,
                 forecast=forecast_data,
                 prediction=prediction_data,
             ):

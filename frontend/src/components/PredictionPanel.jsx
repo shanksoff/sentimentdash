@@ -1,31 +1,6 @@
 import { useState, useEffect } from 'react'
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts'
-
-// ─── Signal config ───────────────────────────────────────────
-
-const SIGNAL_CONFIG = {
-  Watch: {
-    color:   '#10b981',
-    bg:      '#10b98118',
-    border:  '#10b98140',
-    label:   'Watch',
-    desc:    'Model leans bullish — worth monitoring for entry.',
-  },
-  Hold: {
-    color:   '#f59e0b',
-    bg:      '#f59e0b18',
-    border:  '#f59e0b40',
-    label:   'Hold',
-    desc:    'No clear directional edge — stay current position.',
-  },
-  Avoid: {
-    color:   '#ef4444',
-    bg:      '#ef444418',
-    border:  '#ef444440',
-    label:   'Avoid',
-    desc:    'Model leans bearish — exercise caution.',
-  },
-}
+import { SIGNALS } from '../utils/signals'
 
 // ─── Probability bar ─────────────────────────────────────────
 
@@ -34,7 +9,7 @@ function ProbBar({ prob, color }) {
   return (
     <div className="space-y-1.5">
       <div className="flex justify-between text-xs text-slate-500">
-        <span>P(price up in 5 days)</span>
+        <span>Chance of a rise in 5 trading days</span>
         <span className="font-mono font-semibold" style={{ color }}>{pct}%</span>
       </div>
       <div className="h-2 w-full bg-white/[0.06] rounded-full overflow-hidden">
@@ -44,9 +19,9 @@ function ProbBar({ prob, color }) {
         />
       </div>
       <div className="flex justify-between text-[10px] text-slate-700">
-        <span>0% Bearish</span>
-        <span>50% Neutral</span>
-        <span>100% Bullish</span>
+        <span>0% Down</span>
+        <span>50% Even</span>
+        <span>100% Up</span>
       </div>
     </div>
   )
@@ -66,7 +41,7 @@ function ImportanceTooltip({ active, payload, label }) {
 
 // ─── Target price block ──────────────────────────────────────
 
-function TargetPrice({ forecastData, priceData, horizonDays, color }) {
+function TargetPrice({ forecastData, priceData, horizonDays }) {
   if (!forecastData?.forecast?.length || !priceData?.length) return null
 
   const lastClose = parseFloat(priceData[priceData.length - 1]?.close)
@@ -79,11 +54,12 @@ function TargetPrice({ forecastData, priceData, horizonDays, color }) {
 
   const chg = ((pt.yhat - lastClose) / lastClose) * 100
   const arrow = chg >= 0 ? '↑' : '↓'
+  const color = chg >= 0 ? '#10b981' : '#ef4444'
 
   return (
     <div className="mb-6 p-3 rounded-lg bg-white/[0.03] border border-white/[0.06]">
       <p className="text-[10px] text-slate-600 uppercase tracking-wider mb-2">
-        {horizonDays}-Day Price Target <span className="normal-case">(ARIMA estimate)</span>
+        {horizonDays}-Day Price Forecast <span className="normal-case">(separate ARIMA model, can disagree with the signal)</span>
       </p>
       <div className="flex items-end gap-3 flex-wrap">
         <span className="text-2xl font-mono font-bold" style={{ color }}>
@@ -96,6 +72,32 @@ function TargetPrice({ forecastData, priceData, horizonDays, color }) {
           95% CI: ${pt.yhat_lower.toFixed(2)} – ${pt.yhat_upper.toFixed(2)}
         </span>
       </div>
+    </div>
+  )
+}
+
+// ─── Track record ────────────────────────────────────────────
+
+const pct = v => `${Math.round(v * 100)}%`
+
+function TrackRecord({ accuracy }) {
+  if (!accuracy) return null
+  const { total, correct, baseline_accuracy, previous } = accuracy
+  return (
+    <div className="text-xs mt-1 text-slate-400 space-y-0.5">
+      {total > 0 ? (
+        <p>
+          Track record: <span className="font-mono font-semibold text-slate-200">{correct}/{total} right ({pct(accuracy.accuracy)})</span>
+          {' '}vs {pct(baseline_accuracy)} for always guessing the more common direction
+        </p>
+      ) : (
+        <p>Track record: this version is new. First results arrive after 5 trading days.</p>
+      )}
+      {previous?.total > 0 && (
+        <p>
+          Previous version: {previous.correct}/{previous.total} right ({pct(previous.accuracy)}) vs {pct(previous.baseline_accuracy)} for always guessing the more common direction. Retired.
+        </p>
+      )}
     </div>
   )
 }
@@ -114,7 +116,7 @@ export default function PredictionPanel({ data, ticker, forecastData, priceData 
   }, [ticker])
 
   if (!data) return null
-  if (data.error === 'insufficient_data') {
+  if (data.error) {
     return (
       <div className="card text-slate-600 text-sm">
         Not enough data to run prediction model ({data.n_samples ?? 0} samples — need at least 10).
@@ -123,7 +125,7 @@ export default function PredictionPanel({ data, ticker, forecastData, priceData 
   }
 
   const { signal, prob_up, n_samples, cv_accuracy, feature_importance, horizon_days } = data
-  const cfg = SIGNAL_CONFIG[signal] ?? SIGNAL_CONFIG.Hold
+  const cfg = SIGNALS[signal] ?? SIGNALS.Hold
   const accuracyLabel = cv_accuracy != null
     ? `${(cv_accuracy * 100).toFixed(0)}% CV accuracy`
     : 'CV accuracy unavailable'
@@ -139,31 +141,16 @@ export default function PredictionPanel({ data, ticker, forecastData, priceData 
           <p className="text-xs text-slate-600 mt-0.5">
             Random Forest · {n_samples} training samples · {accuracyLabel}
           </p>
-          {/* Historical accuracy badge */}
-          {accuracy?.total > 0 && (
-            <p className="text-xs mt-1">
-              <span className="text-slate-500">Historical: </span>
-              <span
-                className="font-mono font-semibold"
-                style={{ color: accuracy.accuracy >= 0.55 ? '#10b981' : accuracy.accuracy >= 0.45 ? '#f59e0b' : '#ef4444' }}
-              >
-                {accuracy.correct}/{accuracy.total} correct ({(accuracy.accuracy * 100).toFixed(0)}%)
-              </span>
-              <span className="text-slate-600"> · last {accuracy.total} signals</span>
-            </p>
-          )}
-          {accuracy?.total === 0 && (
-            <p className="text-xs text-slate-700 mt-1">No resolved signals yet — check back in 5 trading days.</p>
-          )}
+          <TrackRecord accuracy={accuracy} />
         </div>
 
         {/* Signal badge */}
         <div
           className="flex items-center gap-3 px-4 py-2.5 rounded-lg border"
-          style={{ background: cfg.bg, borderColor: cfg.border }}
+          style={{ background: `${cfg.color}18`, borderColor: `${cfg.color}40` }}
         >
           <span className="text-2xl font-bold font-mono" style={{ color: cfg.color }}>
-            {cfg.label}
+            {cfg.arrow} {cfg.label}
           </span>
           <span className="text-xs text-slate-500 max-w-[160px] leading-snug">{cfg.desc}</span>
         </div>
@@ -174,7 +161,6 @@ export default function PredictionPanel({ data, ticker, forecastData, priceData 
         forecastData={forecastData}
         priceData={priceData}
         horizonDays={horizon_days}
-        color={cfg.color}
       />
 
       {/* ── Probability bar ─────────────────────────────────── */}
@@ -185,13 +171,6 @@ export default function PredictionPanel({ data, ticker, forecastData, priceData 
       {/* ── Feature importance chart ────────────────────────── */}
       <div>
         <p className="text-xs text-slate-500 mb-3">Feature importance (what drove this prediction)</p>
-        {feature_importance.length === 0 ? (
-          <p className="text-xs text-slate-600 italic">
-            {data.trend_note === 'strong_uptrend'
-              ? 'All training samples show positive 5-day returns — strong uptrend detected, RF not needed.'
-              : 'All training samples show negative 5-day returns — strong downtrend detected, RF not needed.'}
-          </p>
-        ) : (
         <ResponsiveContainer width="100%" height={160}>
           <BarChart
             data={feature_importance}
@@ -226,7 +205,6 @@ export default function PredictionPanel({ data, ticker, forecastData, priceData 
             </Bar>
           </BarChart>
         </ResponsiveContainer>
-        )}
       </div>
 
       {/* ── Disclaimer ─────────────────────────────────────── */}

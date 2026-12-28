@@ -14,20 +14,15 @@ import MethodologyPanel from './MethodologyPanel'
 import DecompositionPanel from './DecompositionPanel'
 import RollingCorrelationPanel from './RollingCorrelationPanel'
 import InfoTooltip from './InfoTooltip'
+import { SIGNALS } from '../utils/signals'
 
 // ─── Col 2 compact components ────────────────────────────────
 
-const SIGNAL_CFG = {
-  Watch: { color: '#10b981', label: 'WATCH' },
-  Hold:  { color: '#f59e0b', label: 'HOLD'  },
-  Avoid: { color: '#ef4444', label: 'AVOID' },
-}
-
 function SignalCard({ prediction, forecast, price }) {
-  if (!prediction) return (
-    <div className="card flex items-center justify-center text-slate-600 text-xs py-6">No prediction</div>
+  if (!prediction || prediction.error) return (
+    <div className="card flex items-center justify-center text-slate-600 text-xs py-6">No signal: not enough data yet</div>
   )
-  const cfg = SIGNAL_CFG[prediction.signal] ?? SIGNAL_CFG.Hold
+  const cfg = SIGNALS[prediction.signal] ?? SIGNALS.Hold
   const prob = prediction.prob_up != null ? Math.round(prediction.prob_up * 100) : null
 
   let target = null, chg = null
@@ -45,16 +40,16 @@ function SignalCard({ prediction, forecast, price }) {
     <div className="card" style={{ borderColor: cfg.color + '50' }}>
       <div className="flex items-center mb-2">
         <p className="metric-label">ML Signal · {prediction.horizon_days ?? 5}-Day</p>
-        <InfoTooltip text="A Random Forest classifier predicts whether the stock will close higher or lower in 5 trading days. Features include RSI, Bollinger Band position, price momentum, and rolling sentiment scores. Watch = P(up) ≥ 60%, Hold = 40–60%, Avoid = < 40%. See the Methodology tab for full details." />
+        <InfoTooltip text="A Random Forest classifier predicts whether the stock will close higher or lower in 5 trading days. It looks at RSI, MACD, Bollinger Band position, price momentum, volatility and daily news mood. Leaning up = 60% or higher chance of a rise, Unclear = 40–60%, Leaning down = below 40%. The price forecast below it comes from a separate model (ARIMA), so the two can disagree. Not financial advice. See “How it works” for details." />
       </div>
-      <div className="flex items-baseline gap-3 mb-1">
-        <span className="text-2xl font-bold font-mono" style={{ color: cfg.color }}>{cfg.label}</span>
-        {prob != null && <span className="text-xs text-slate-500">P(up) <span className="font-mono font-semibold" style={{ color: cfg.color }}>{prob}%</span></span>}
+      <div className="mb-1 space-y-0.5">
+        <span className="block text-lg font-bold font-mono" style={{ color: cfg.color }}>{cfg.arrow} {cfg.label}</span>
+        {prob != null && <span className="text-xs text-slate-500">Chance of a rise <span className="font-mono font-semibold" style={{ color: cfg.color }}>{prob}%</span></span>}
       </div>
       {target && (
         <p className="text-xs text-slate-500 mt-1">
-          Target <span className="font-mono" style={{ color: cfg.color }}>${target}</span>
-          <span className="ml-1" style={{ color: cfg.color }}>{chg >= 0 ? '↑' : '↓'}{Math.abs(chg)}%</span>
+          Price forecast <span className="font-mono text-slate-300">${target}</span>
+          <span className="ml-1" style={{ color: chg >= 0 ? '#10b981' : '#ef4444' }}>{chg >= 0 ? '↑' : '↓'}{Math.abs(chg)}%</span>
         </p>
       )}
     </div>
@@ -71,8 +66,8 @@ function PerfCard({ data }) {
   return (
     <div className="card">
       <div className="flex items-center mb-2">
-        <p className="metric-label">Relative Performance</p>
-        <InfoTooltip text="Total price return over the trailing 1, 3, 6, and 12 months from daily closing prices. Raw price return only — dividends not included. Use this to gauge whether recent sentiment and ML signals are aligned with or diverging from longer-term price trends." />
+        <p className="metric-label">Price Performance</p>
+        <InfoTooltip text="Price change over the last 1, 3, 6 and 12 months, worked out from stored daily closes (adjusted for splits and dividends). A dash means the stored history doesn't go back that far yet." />
       </div>
       <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
         {rows.map(({ label, val }) => {
@@ -88,11 +83,12 @@ function PerfCard({ data }) {
           )
         })}
       </div>
+      {data?.as_of && <p className="text-[10px] text-slate-500 mt-2">To close on {data.as_of}</p>}
     </div>
   )
 }
 
-function FundCard({ data }) {
+function FundCard({ data, price }) {
   if (!data) return (
     <div className="card flex items-center justify-center text-slate-600 text-xs">No fundamentals</div>
   )
@@ -102,8 +98,8 @@ function FundCard({ data }) {
   }
   const low = parseFloat(data.week_52_low)
   const high = parseFloat(data.week_52_high)
-  const mid = (low + high) / 2
-  const pct52 = high > low ? Math.min(100, Math.max(0, ((mid - low) / (high - low)) * 100)) : 50
+  const last = parseFloat(price?.[price.length - 1]?.close)
+  const pct52 = high > low && last ? Math.min(100, Math.max(0, ((last - low) / (high - low)) * 100)) : null
 
   const rows = [
     ['P/E',      f(data.pe_ratio)],
@@ -121,19 +117,23 @@ function FundCard({ data }) {
     <div className="card flex flex-col gap-2 flex-1 overflow-hidden">
       <div className="flex items-center">
         <p className="metric-label">Fundamentals</p>
-        <InfoTooltip text="Key fundamental ratios sourced from Yahoo Finance. P/E = price-to-earnings, P/B = price-to-book, P/S = price-to-sales, EPS = earnings per share, ROE = return on equity, D/E = debt-to-equity ratio. The 52W range bar shows where the midpoint of the 52-week high/low sits." />
+        <InfoTooltip text="Key fundamental ratios sourced from Yahoo Finance. P/E = price-to-earnings, P/B = price-to-book, P/S = price-to-sales, EPS = earnings per share, ROE = return on equity, D/E = debt-to-equity ratio. The 52-week bar shows where the latest close sits between the year's low and high." />
       </div>
 
       {/* 52-week range */}
       <div>
         <div className="flex justify-between text-[10px] text-slate-600 mb-1">
           <span>${f(data.week_52_low)}</span>
-          <span className="text-slate-500">52W Range</span>
+          <span className="text-slate-500">52W Range{pct52 != null && ` · ${Math.round(pct52)}%`}</span>
           <span>${f(data.week_52_high)}</span>
         </div>
         <div className="relative h-1.5 rounded-full bg-border">
-          <div className="absolute h-1.5 rounded-full bg-emerald-500/40" style={{ width: `${pct52}%` }} />
-          <div className="absolute top-1/2 -translate-y-1/2 w-2 h-2 rounded-full bg-emerald-400" style={{ left: `calc(${pct52}% - 4px)` }} />
+          {pct52 != null && (
+            <>
+              <div className="absolute h-1.5 rounded-full bg-emerald-500/40" style={{ width: `${pct52}%` }} />
+              <div className="absolute top-1/2 -translate-y-1/2 w-2 h-2 rounded-full bg-emerald-400" style={{ left: `calc(${pct52}% - 4px)` }} />
+            </>
+          )}
         </div>
       </div>
 
@@ -147,6 +147,22 @@ function FundCard({ data }) {
         ))}
       </div>
     </div>
+  )
+}
+
+// ─── Data freshness ──────────────────────────────────────────
+
+const STALE_AFTER_DAYS = 2
+
+function Freshness({ status }) {
+  if (!status?.prices_as_of) return null
+  const scored = status.sentiment_scored_at?.slice(0, 10)
+  const ageDays = scored ? (Date.now() - new Date(status.sentiment_scored_at)) / 86400000 : Infinity
+  const stale = ageDays > STALE_AFTER_DAYS
+  return (
+    <span role="status" className={`text-xs lg:ml-auto ${stale ? 'text-amber-400' : 'text-slate-400'}`}>
+      Prices to {status.prices_as_of} · {stale ? '⚠ News scoring paused since' : 'News scored'} {scored ?? 'launch'}
+    </span>
   )
 }
 
@@ -167,6 +183,8 @@ export default function Dashboard() {
   const [rollingCorr, setRollingCorr] = useState(null)
   const [analysis, setAnalysis] = useState(null)
   const [analysisLoading, setAnalysisLoading] = useState(false)
+  const [analysisError, setAnalysisError] = useState(null)
+  const [status, setStatus] = useState(null)
   const [selectedSentimentDate, setSelectedSentimentDate] = useState(null)
 
   const [loading, setLoading] = useState(false)
@@ -200,6 +218,7 @@ export default function Dashboard() {
     setDecomposition(null)
     setRollingCorr(null)
     setAnalysis(null)
+    setAnalysisError(null)
     setSentimentDaily([])
 
     try {
@@ -235,7 +254,7 @@ export default function Dashboard() {
       setAnalysisLoading(true)
       axios.get(`/api/analysis/${sym}`)
         .then(r => setAnalysis(r.data))
-        .catch(() => setAnalysis(null))
+        .catch(e => setAnalysisError(e.response?.data?.detail ?? 'The AI service could not be reached.'))
         .finally(() => setAnalysisLoading(false))
 
       const allFailed = [priceRes, sentRes, fundRes, incRes, perfRes]
@@ -273,6 +292,12 @@ export default function Dashboard() {
   useEffect(() => {
     axios.get('/api/tickers')
       .then(r => setTickers(r.data.map(t => t.symbol).sort()))
+      .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    axios.get('/api/status')
+      .then(r => setStatus(r.data))
       .catch(() => {})
   }, [])
 
@@ -327,6 +352,7 @@ export default function Dashboard() {
             </div>
           )}
           {error && <span className="text-red-400 text-xs">{error}</span>}
+          <Freshness status={status} />
 
         </div>
       </header>
@@ -355,7 +381,7 @@ export default function Dashboard() {
               <span className="text-slate-500">{fundOpen ? '▲ hide' : '▼ show'}</span>
             </button>
             <div className={`${fundOpen ? 'block' : 'hidden'} lg:block lg:flex-1 lg:min-h-0 lg:overflow-hidden lg:flex lg:flex-col`}>
-              <FundCard data={fundamentals} />
+              <FundCard data={fundamentals} price={price} />
             </div>
           </div>
         </div>
@@ -443,7 +469,7 @@ export default function Dashboard() {
 
         {/* Col 4 — AI Analysis (desktop only) */}
         <div className="hidden lg:block lg:w-64 lg:shrink-0 overflow-auto">
-          <AnalysisPanel data={analysis} loading={analysisLoading} ticker={ticker} />
+          <AnalysisPanel data={analysis} error={analysisError} loading={analysisLoading} ticker={ticker} />
         </div>
 
       </main>
@@ -482,7 +508,7 @@ export default function Dashboard() {
               </button>
             </div>
             <div className="overflow-auto flex-1 px-3 pb-6">
-              <AnalysisPanel data={analysis} loading={analysisLoading} ticker={ticker} />
+              <AnalysisPanel data={analysis} error={analysisError} loading={analysisLoading} ticker={ticker} />
             </div>
           </div>
         </div>

@@ -7,28 +7,29 @@ const SECTIONS = [
 A score of 5 is neutral. Scores above 7 indicate broadly positive news coverage; below 3 indicates significant negative coverage. Because sentiment is derived from headlines rather than price action, it can lead or lag the market — which is what the regression panel measures.`,
   },
   {
-    title: 'ML Signal — Watch / Hold / Avoid',
+    title: 'ML Signal — Leaning up / Unclear / Leaning down',
     icon: '🤖',
-    body: `A Random Forest classifier is trained on roughly 60 days of daily features per ticker. Features include:
+    body: `A Random Forest classifier is trained on about a year of daily data per ticker. It uses:
 
   · RSI (14-day)
   · Bollinger Band position (where price sits relative to upper/lower bands)
-  · 1-day, 5-day, and 20-day price momentum
-  · 7-day and 14-day rolling average sentiment score
-  · Day-over-day sentiment change
+  · MACD histogram
+  · 5-day and 10-day price momentum
+  · 20-day volatility
+  · Daily average news mood (days without news use the ticker's average)
 
-The model predicts whether the stock will close higher or lower 5 trading days from now. The output is a probability of an upward move (P(up)):
+The model predicts whether the stock will close higher or lower 5 trading days from now. The output is the chance of a rise:
 
-  · Watch  →  P(up) ≥ 60%
-  · Hold   →  40% ≤ P(up) < 60%
-  · Avoid  →  P(up) < 40%
+  · Leaning up    →  60% or higher
+  · Unclear       →  40% to 60%
+  · Leaning down  →  below 40%
 
-The model is retrained nightly. It is a directional signal only — not a price target. Past signal accuracy is shown in the badge below the signal badge.`,
+The model is retrained nightly on the latest close. Each signal is judged on the close exactly 5 trading days later, and both prices are stored so any result can be checked. The track record is always shown next to a simple baseline: always guessing the more common direction. A signal that can't beat that has shown no skill.`,
   },
   {
     title: 'ARIMA Price Forecast',
     icon: '📈',
-    body: `ARIMA (AutoRegressive Integrated Moving Average) is a classical time-series model fit to the last 60 days of daily closing prices. It decomposes the series into trend, autocorrelation, and a moving-average error component, then extrapolates 7 trading days forward.
+    body: `ARIMA (AutoRegressive Integrated Moving Average) is a classical time-series model fit to about a year of daily closing prices. It decomposes the series into trend, autocorrelation, and a moving-average error component, then extrapolates 7 trading days forward.
 
 The shaded band is the 95% confidence interval — it widens over time because uncertainty compounds. A narrow band means recent price action has been stable and trend-consistent; a wide band means recent volatility makes the forecast less reliable.
 
@@ -44,11 +45,11 @@ If the slope is positive and the R² is meaningful, it suggests higher sentiment
 In practice, R² is typically low (0.02–0.15) — sentiment is one of many factors. A low R² does not mean sentiment is useless; it means the relationship exists but is noisy. The value of sentiment is most visible in aggregate over many signals, not on any single day.`,
   },
   {
-    title: 'Relative Performance',
+    title: 'Price Performance',
     icon: '⚡',
-    body: `Shows the ticker's total price return over the trailing 1, 3, 6, and 12 months, calculated from daily closing prices in the database.
+    body: `Shows the ticker's price change over the last 1, 3, 6 and 12 calendar months, calculated from stored daily closes each time the page loads.
 
-This is raw price return, not total return (dividends are not included). It is shown to give context for whether recent sentiment and ML signals are aligned with longer-term price trends, or whether they are diverging.`,
+Closes are adjusted for splits and dividends. It is shown to give context for whether recent sentiment and ML signals are aligned with longer-term price trends, or whether they are diverging.`,
   },
   {
     title: 'Rolling Volatility',
@@ -98,7 +99,7 @@ The grey shaded band marks the ±0.2 noise zone. Correlation crossing into or ou
     icon: '⚠',
     body: `All data is sourced from public RSS feeds and free-tier financial APIs. Sentiment coverage density varies by ticker — large-caps (SPY, NVDA, AAPL) have more articles per day than smaller names, which produces more reliable daily averages.
 
-Historical sentiment before the scraper came online (approximately May 2026) is sparse for many tickers. Price data goes back further via Yahoo Finance.
+Historical sentiment before the scraper came online (approximately May 2026) is missing or sparse. From December 2026, each day's average mood score is kept permanently; individual articles are deleted after 30 days. Price data goes back further via Yahoo Finance.
 
 Nothing on this dashboard constitutes financial advice. All models are experimental and have not been validated for live trading. Signals should be used as one input among many, not as standalone buy/sell recommendations.`,
   },

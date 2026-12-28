@@ -12,8 +12,10 @@ from pathlib import Path
 import psycopg2
 import psycopg2.extras
 from google import genai
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
 from dotenv import load_dotenv
+
+from gemini_errors import is_account_problem, should_retry
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -65,7 +67,7 @@ def make_client() -> genai.Client:
 
 
 @retry(
-    retry=retry_if_exception_type(Exception),
+    retry=retry_if_exception(should_retry),
     wait=wait_exponential(multiplier=1, min=2, max=30),
     stop=stop_after_attempt(3),
     reraise=True,
@@ -146,6 +148,8 @@ def score_unscored(conn, client: genai.Client, batch_size: int = BATCH_SIZE, tic
         except Exception as exc:
             log.error("failed to score article %d: %s", article_id, exc)
             conn.rollback()
+            if is_account_problem(exc):
+                raise  # every other article would fail the same way
 
     return scored
 

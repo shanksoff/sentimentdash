@@ -1,13 +1,13 @@
 """
 fetch_market_data.py
-Fetches fundamentals and 1-month daily OHLCV from yfinance,
+Fetches fundamentals and 13 months of daily OHLCV from yfinance,
 then upserts into the tickers and price_history tables.
 """
 
 import os
 import json
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 
 import math
 
@@ -19,6 +19,9 @@ from dotenv import load_dotenv
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
+
+PRICE_LOOKBACK_DAYS = 400        # a full year of returns, plus indicator warm-up
+SESSION_FINAL = time(16, 15)     # exchange time after which today's close is final
 
 
 def get_db_conn():
@@ -85,6 +88,9 @@ def build_income_statement(ticker_obj) -> list | None:
 def upsert_ticker(conn, symbol: str):
     ticker = yf.Ticker(symbol)
     info = ticker.info or {}
+    if not info.get("longName"):
+        # Yahoo sometimes returns an empty profile; keep the last good values
+        raise ValueError(f"Yahoo returned no profile for {symbol}")
 
     income_stmt = build_income_statement(ticker)
 
@@ -150,7 +156,7 @@ def upsert_ticker(conn, symbol: str):
 def upsert_price_history(conn, symbol: str):
     ticker = yf.Ticker(symbol)
     end = date.today() + timedelta(days=1)  # yfinance end is exclusive
-    start = end - timedelta(days=91)        # 3 months — enough for MACD(12,26,9)
+    start = end - timedelta(days=PRICE_LOOKBACK_DAYS)
     hist = ticker.history(start=start.isoformat(), end=end.isoformat(), interval="1d")
 
     if hist.empty:
@@ -158,7 +164,12 @@ def upsert_price_history(conn, symbol: str):
         return
 
     rows = []
+    now = datetime.now(hist.index.tz)
     for ts, row in hist.iterrows():
+        if math.isnan(row["Close"]):
+            continue
+        if ts.date() == now.date() and now.time() < SESSION_FINAL:
+            continue  # market still open: not a real close yet
         rows.append({
             "ticker": symbol.upper(),
             "date": ts.date(),
