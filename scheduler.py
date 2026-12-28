@@ -58,7 +58,7 @@ def _score_all(client) -> None:
         except Exception as exc:
             if is_account_problem(exc):
                 log.error("Gemini account problem, scoring stopped for this run "
-                          "(check credit and API key): %s", exc)
+                          "(check credit, API key and model name): %s", exc)
                 return
             log.error("scoring failed for %s: %s", symbol, exc)
 

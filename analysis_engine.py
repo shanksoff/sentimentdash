@@ -17,8 +17,8 @@ from gemini_errors import should_retry
 
 log = logging.getLogger("uvicorn.error")
 
-MODEL      = "gemini-3.1-flash-lite-preview"
-CHAT_MODEL = "gemini-3.1-flash-lite-preview"
+MODEL      = "gemini-3.1-flash-lite"
+CHAT_MODEL = MODEL
 
 PROMPT_TEMPLATE = """You are a concise financial analyst assistant. Analyse the data below for {ticker}{company_suffix} and produce a structured briefing.
 

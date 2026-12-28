@@ -42,7 +42,7 @@ def api(db, monkeypatch):
 
 
 @pytest.mark.parametrize("code,retry,account", [
-    (402, False, True), (401, False, True), (403, False, True), (400, False, False),
+    (402, False, True), (404, False, True), (401, False, True), (403, False, True), (400, False, False),
     (429, True, False), (503, True, False),
 ])
 def test_which_gemini_errors_are_worth_retrying(code, retry, account):
@@ -132,7 +132,7 @@ def test_performance_ignores_the_old_frozen_values(api):
     assert api.get("/api/performance/NOPE").status_code == 404
 
 
-@pytest.mark.parametrize("exc,status", [(api_error(402), 503), (ValueError("not json"), 502)])
+@pytest.mark.parametrize("exc,status", [(api_error(402), 503), (api_error(404), 503), (ValueError("not json"), 502)])
 def test_ai_failure_is_reported_without_leaking_details(api, monkeypatch, exc, status):
     add_prices("SPY", [100.0] * 5)
 
