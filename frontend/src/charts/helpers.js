@@ -1,16 +1,16 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 
-/** Width of an element in CSS pixels, kept up to date. */
+/** Width of an element in CSS pixels, kept up to date. The element may appear later, or never. */
 export function useWidth() {
-  const ref = useRef(null)
+  const [el, ref] = useState(null)
   const [width, setWidth] = useState(0)
   useLayoutEffect(() => {
-    const el = ref.current
+    if (!el) return
     const ro = new ResizeObserver(() => setWidth(el.clientWidth))
     ro.observe(el)
     setWidth(el.clientWidth)
     return () => ro.disconnect()
-  }, [])
+  }, [el])
   return [ref, width]
 }
 

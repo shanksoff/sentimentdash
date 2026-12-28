@@ -139,7 +139,7 @@ Corners are continuous, like Apple's, with a normal rounded corner as the fallba
 
 **Menu.** A floating pill that stays at the top. Name on the left, four links on the right, the current one in ink. The name hides on phones.
 
-**Mood-and-price map.** X is the one-week price change with zero in the middle. Y is the week's average mood, weighted by number of headlines, and its center line is the average of all stocks. Dots are colored by price direction and labeled with their ticker. Labels never overlap: if there's no room, leave the label out and rely on the tooltip and the list below. Each dot has a 44px press area, takes keyboard focus and opens its stock.
+**Mood-and-price map.** X is the one-week price change with zero in the middle. Y is the week's average mood, weighted by number of headlines, and its center line is the average of all stocks. Alphabet appears once (GOOGL). Dots are colored by price direction and labeled with their ticker. Labels never overlap: if there's no room, leave the label out and rely on the tooltip and the list below. The nearest dot within 28px takes the click, so crowded ones stay easy to hit. Each dot takes keyboard focus and opens its stock.
 
 **Price and mood chart.** Price line on top, daily mood bars below, sharing one time axis. Ranges are 1M, 3M (default) and 6M. Selecting a bar filters the headlines to that day. Mark where mood history starts. Indicators never appear here.
 
@@ -185,7 +185,8 @@ Corners are continuous, like Apple's, with a normal rounded corner as the fallba
 2. Model versions are never combined.
 3. State the date range and what was counted, next to the figure.
 4. Bars start at zero. A line chart may use a cropped axis if its ends are labeled.
-5. Text generated from data must be tested against that data, including ties, zeros and missing values.
+5. The overall mood chart skips days with fewer than 50 scored headlines.
+6. Text generated from data must be tested against that data, including ties, zeros and missing values.
 
 ## Accessibility
 

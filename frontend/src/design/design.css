@@ -41,7 +41,7 @@ html.sd { background: var(--bg); color: var(--ink); scroll-padding-top: 96px; }
 .sd h2 { font-size: 21px; line-height: 1.25; letter-spacing: -0.01em; font-weight: 650; }
 .sd h3 { font-size: 16px; font-weight: 600; }
 .sd a { color: var(--accent); text-underline-offset: 3px; }
-.sd a:not(nav a, .headline a) { text-decoration: underline; }
+.sd a:not(nav a, .headline a, .pick, svg a) { text-decoration: underline; }
 
 .lead { font-size: 18px; max-width: 66ch; }
 .figure { font-size: 44px; line-height: 1.05; font-weight: 700; letter-spacing: -0.03em; }
@@ -66,7 +66,7 @@ html.sd { background: var(--bg); color: var(--ink); scroll-padding-top: 96px; }
 .inset { background: var(--inset); border-radius: calc(16px * var(--k)); padding: 14px 16px; }
 @supports (corner-shape: squircle) {
   :root { --k: 1.55; }
-  .surface, .inset, .score { corner-shape: squircle; }
+  .surface, .inset, .score, .pick { corner-shape: squircle; }
 }
 
 /* ── Menu and footer ──────────────────────────────────────── */
@@ -115,6 +115,16 @@ html.sd { background: var(--bg); color: var(--ink); scroll-padding-top: 96px; }
 .chart text { font: 500 13px -apple-system, BlinkMacSystemFont, Inter, system-ui, sans-serif; fill: var(--muted); }
 .numbers summary { min-height: 44px; display: inline-flex; align-items: center; cursor: pointer; color: var(--accent); font-size: 14px; }
 .numbers .scroll { max-height: 300px; overflow-y: auto; }
+.map a { text-decoration: none; }
+.map a:focus-visible { outline: 0; } /* the focused dot grows and gets an ink ring instead */
+.chart .map-label { fill: var(--ink); font-weight: 600; }
+.picks { display: grid; gap: 2px; margin: 0 -10px; }
+.pick { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 14px; padding: 10px; min-height: 52px; border-radius: calc(14px * var(--k)); }
+.sd a.pick { color: inherit; text-decoration: none; }
+.pick:hover { background: var(--inset); }
+.stock-row { grid-template-columns: minmax(0, 1.5fr) 90px 84px minmax(90px, 1fr) 128px; }
+.spark { display: block; width: 100%; height: 30px; }
+.end { text-align: end; }
 .skeleton { background: var(--inset); border-radius: calc(16px * var(--k)); }
 .answer { white-space: pre-wrap; }
 
@@ -129,5 +139,7 @@ html.sd { background: var(--bg); color: var(--ink); scroll-padding-top: 96px; }
   .menu a { flex: 1; padding: 0 10px; font-size: 14px; }
   .segmented > * { padding: 0 13px; }
   .field { width: 100%; }
+  .stock-row { grid-template-columns: 1fr 64px 72px; }
+  .wide-only { display: none; }
 }
 @media print { .menu, .foot { display: none; } }

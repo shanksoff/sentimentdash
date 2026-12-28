@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import PriceMoodChart from '../../charts/PriceMoodChart'
 import { arrow, longDate, round1, tone, usd } from '../../lib/format'
 import { change, summarise } from '../../lib/mood'
+import { stockName } from '../../lib/names'
 import { navigate } from '../../lib/router'
 import { useApi } from '../../lib/useApi'
 import Layout from '../../ui/Layout'
@@ -16,15 +17,13 @@ import SignalCard from './SignalCard'
 const RANGES = [[22, '1M'], [64, '3M'], [127, '6M']]
 const TABS = [['overview', 'Overview'], ['forecast', 'Forecast'], ['financials', 'Financials'], ['deep-dive', 'Deep dive']]
 
-const tidy = name => name?.replace(/,? (Inc\.?|Corporation|Company|plc|& Co\.?|N\.V\.)$/i, '')
-
 function Search({ tickers }) {
   const [text, setText] = useState('')
   const [missed, setMissed] = useState(false)
   const go = value => {
     const q = value.trim().toLowerCase()
     const hit = tickers.find(t => t.symbol.toLowerCase() === q)
-      ?? (q.length > 1 && tickers.find(t => t.company_name?.toLowerCase().includes(q)))
+      ?? (q.length > 1 && tickers.find(t => `${stockName(t.symbol)} ${t.company_name}`.toLowerCase().includes(q)))
     setMissed(!hit && q !== '')
     if (hit) { setText(''); navigate(`/stock/${hit.symbol}`) }
   }
@@ -38,7 +37,7 @@ function Search({ tickers }) {
     <form role="search" onSubmit={e => { e.preventDefault(); go(text) }}>
       <input className="field" type="search" list="stocks" value={text} onChange={onChange}
         placeholder="Search a stock" aria-label="Search a stock by name or ticker" autoComplete="off" />
-      <datalist id="stocks">{tickers.map(t => <option key={t.symbol} value={t.symbol}>{t.company_name}</option>)}</datalist>
+      <datalist id="stocks">{tickers.map(t => <option key={t.symbol} value={t.symbol}>{stockName(t.symbol, t.company_name)}</option>)}</datalist>
       <p role="status" className="small muted">{missed && 'We don’t track that one.'}</p>
     </form>
   )
@@ -122,7 +121,7 @@ function Stock({ symbol, name, tab }) {
 export default function StockPage({ symbol, tab }) {
   const request = useApi('/api/tickers')
   const known = request.data?.find(t => t.symbol === symbol)
-  const name = tidy(known?.company_name) ?? symbol
+  const name = stockName(symbol, known?.company_name)
   const active = TABS.some(([id]) => id === tab) ? tab : 'overview'
   const label = TABS.find(([id]) => id === active)[1]
 

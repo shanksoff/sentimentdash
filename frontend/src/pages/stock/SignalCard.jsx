@@ -1,12 +1,7 @@
 import Load from '../../ui/Load'
+import { SIGNAL } from '../../lib/signals'
 import { trustAnswer } from '../../lib/trust'
 import { useApi } from '../../lib/useApi'
-
-const SIGNAL = {
-  Watch: ['↑', 'Leaning up', 'var(--up)'],
-  Hold: ['→', 'Unclear', 'var(--muted)'],
-  Avoid: ['↓', 'Leaning down', 'var(--down)'],
-}
 
 const INPUT = {
   RSI: 'Overbought level (RSI)',
@@ -20,7 +15,7 @@ const INPUT = {
 
 function Signal({ data }) {
   if (data.error) return <p className="muted">There isn’t enough price history to judge this stock yet.</p>
-  const [arrow, text, color] = SIGNAL[data.signal]
+  const { arrow, text, color } = SIGNAL[data.signal]
   const chance = Math.round(data.prob_up * 100)
   // Top three inputs, and always news mood: it is the question this project asks
   const mood = data.feature_importance.find(f => f.name === 'Sentiment')

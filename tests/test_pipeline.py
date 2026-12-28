@@ -181,6 +181,29 @@ def test_income_statement_reads_revenue_and_skips_blank_years():
     assert [(r["year"], r["total_revenue"], r["net_profit_margin"]) for r in rows] == [(2026, 200.0, 0.25)]
 
 
+def test_market_gives_each_stock_its_prices_mood_and_current_signal(api):
+    run_sql("INSERT INTO tickers (symbol, company_name) "
+            "VALUES ('SPY', 'Fund'), ('NVDA', 'NVIDIA'), ('PLTR', 'Untracked')")
+    add_prices("SPY", [100.0 + i for i in range(30)])
+    add_article("SPY", "2026-12-24", 8, "u1")
+    add_article("SPY", "2026-11-01", 2, "u2")
+    with main.get_conn() as conn:
+        main.rollup_daily_sentiment(conn)
+    run_sql("INSERT INTO prediction_log (ticker, signal_date, signal, prob_up, as_of_date, model_version) VALUES "
+            "('SPY', '2026-12-26', 'Avoid', 0.1, '2026-12-25', 'v1'),"
+            "('SPY', '2026-12-24', 'Hold', 0.5, '2026-12-23', 'v2'),"
+            "('SPY', '2026-12-25', 'Watch', 0.7, '2026-12-24', 'v2')")
+    nvda, spy = api.get("/api/market").json()  # PLTR is in the table but not tracked
+    assert len(spy["closes"]) == 22 and spy["closes"][-1] == 129.0 and spy["as_of"] == "2026-12-24"
+    assert spy["daily"] == [{"date": "2026-12-24", "score": 8.0, "count": 1}]
+    assert (spy["signal"], spy["prob_up"]) == ("Watch", 0.7)
+    assert (nvda["closes"], nvda["daily"], nvda["signal"]) == (None, [], None)
+
+
+def test_page_and_scheduler_track_the_same_stocks():
+    assert sorted(main.TRACKED) == sorted(scheduler.TRACKED_SYMBOLS)
+
+
 def test_viewing_a_signal_does_not_write_to_the_log(api):
     add_prices("SPY", [100 + (i * 7) % 11 for i in range(120)])
     assert api.get("/api/prediction/SPY").json()["as_of"] == "2026-12-24"

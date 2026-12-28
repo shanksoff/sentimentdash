@@ -85,6 +85,45 @@ def fetch_top_headlines(conn, symbol: str, day: date | None = None, limit: int =
         return [dict(r) for r in cur.fetchall()]
 
 
+def fetch_market(conn, symbols: list[str], model_version: str, sessions: int = 22, mood_days: int = 28) -> list[dict]:
+    """
+    Everything the Today page needs, per stock: recent closes, recent daily mood
+    and the last logged signal. Raw days are sent so the page works out weekly
+    figures with the same code as the stock page, and the two always agree.
+    """
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            """
+            SELECT t.symbol, t.company_name,
+                   p.closes, p.as_of,
+                   COALESCE(m.daily, '[]') AS daily,
+                   s.signal, s.prob_up::float
+            FROM tickers t
+            LEFT JOIN LATERAL (
+                SELECT array_agg(r.close::float ORDER BY r.date) AS closes, MAX(r.date) AS as_of
+                FROM (SELECT date, close FROM price_history WHERE ticker = t.symbol
+                      ORDER BY date DESC LIMIT %(sessions)s) r
+            ) p ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT json_agg(json_build_object('date', d.date, 'score', d.avg_score, 'count', d.article_count)
+                                ORDER BY d.date) AS daily
+                FROM daily_sentiment d
+                WHERE d.ticker = t.symbol
+                  AND d.date > (SELECT MAX(date) FROM daily_sentiment WHERE ticker = t.symbol) - %(mood_days)s
+            ) m ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT l.signal, l.prob_up FROM prediction_log l
+                WHERE l.ticker = t.symbol AND l.model_version = %(version)s
+                ORDER BY l.as_of_date DESC NULLS LAST LIMIT 1
+            ) s ON TRUE
+            WHERE t.symbol = ANY(%(symbols)s)
+            ORDER BY t.symbol
+            """,
+            {"symbols": symbols, "version": model_version, "sessions": sessions, "mood_days": mood_days},
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
 def rollup_daily_sentiment(conn, symbol: str | None = None) -> int:
     """
     Save each day's average mood permanently. Must run before pruning.
