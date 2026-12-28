@@ -6,9 +6,13 @@ Endpoints
 ---------
 GET /api/price/{ticker}                  Daily OHLCV data
 GET /api/sentiment/{ticker}              Recent scored articles + full daily mood history
+GET /api/headlines/{ticker}?date=        Headlines that moved the mood most, latest or on one day
 GET /api/fundamentals/{ticker}           All key metrics + dividend data
 GET /api/income-statement/{ticker}       5-year income statement table
 GET /api/performance/{ticker}            Price change (1M / 3M / 6M / 12M)
+GET /api/market                          Recent prices, mood and signal for every stock
+GET /api/track-record                    Every judged call, by model version
+GET /api/mood-link                       Does mood lead prices or follow them?
 GET /api/status                          How fresh the data is
 GET /api/forecast/{ticker}               Auto-ARIMA 7-day price forecast
 GET /api/regression/{ticker}             Sentiment → return regression stats
@@ -42,6 +46,7 @@ from analytics import (
     MODEL_VERSION,
     arima_forecast,
     binary_prediction,
+    mood_price_link,
     price_decomposition,
     rolling_correlation,
     sentiment_return_regression,
@@ -49,10 +54,14 @@ from analytics import (
 )
 from daily_data import (
     fetch_daily_sentiment,
+    fetch_market,
+    fetch_mood_and_returns,
     fetch_price_rows,
     fetch_recent_headlines,
+    fetch_top_headlines,
     rollup_daily_sentiment,
     signal_accuracy,
+    track_record,
 )
 from database import close_pool, get_conn, init_pool, run_migrations
 from fetch_market_data import upsert_price_history, upsert_ticker
@@ -69,6 +78,14 @@ _bootstrapping: set[str] = set()
 # In-memory cache for AI analysis results  { symbol: {"data": dict, "ts": datetime} }
 _analysis_cache: dict[str, dict] = {}
 _ANALYSIS_TTL_SECONDS = 3600  # regenerate after 1 hour
+
+# Same stocks as scheduler.TRACKED_SYMBOLS, in display order
+TRACKED = [
+    "SPY",
+    "NVDA", "AAPL", "MSFT", "AMZN", "GOOGL", "GOOG", "AVGO", "META",
+    "TSLA", "WMT", "BRK-B", "LLY", "JPM", "MU", "AMD", "XOM",
+    "V", "INTC", "ORCL", "JNJ", "COST", "MA", "CAT", "BAC", "NFLX",
+]
 
 PRICE_STALE_DAYS = 4  # longer than any normal weekend + holiday
 
@@ -190,7 +207,8 @@ def get_sentiment(ticker: str) -> dict:
             articles = [dict(r) for r in cur.fetchall()]
 
         daily = [
-            {"date": str(r["published_at"]), "score": round(float(r["score"]), 2)}
+            {"date": str(r["published_at"]), "score": round(float(r["score"]), 2),
+             "count": r["article_count"]}
             for r in reversed(fetch_daily_sentiment(conn, symbol))
         ]
 
@@ -204,6 +222,13 @@ def get_sentiment(ticker: str) -> dict:
                 log.info("bootstrap triggered for %s", symbol)
 
     return {"articles": articles, "daily": daily}
+
+
+@app.get("/api/headlines/{ticker}")
+def get_headlines(ticker: str, date: date | None = None) -> list[dict]:
+    """Strongest headlines from the latest three days with news, or from one day."""
+    with get_conn() as conn:
+        return fetch_top_headlines(conn, ticker.upper(), date)
 
 
 @app.get("/api/fundamentals/{ticker}")
@@ -505,15 +530,31 @@ def post_chat(ticker: str, body: ChatRequest):
     return StreamingResponse(generate(), media_type="text/event-stream")
 
 
+@app.get("/api/market")
+def get_market() -> list[dict]:
+    """Recent prices, mood and signal for every tracked stock, for the Today page."""
+    with get_conn() as conn:
+        return fetch_market(conn, TRACKED, MODEL_VERSION)
+
+
+@app.get("/api/track-record")
+def get_track_record() -> dict:
+    """Every judged call across all stocks, by model version."""
+    with get_conn() as conn:
+        return {"current": MODEL_VERSION, "versions": track_record(conn)}
+
+
+@app.get("/api/mood-link")
+def get_mood_link() -> dict:
+    """Does news mood lead prices, or follow them?"""
+    with get_conn() as conn:
+        rows = fetch_mood_and_returns(conn)
+    return mood_price_link(rows)
+
+
 @app.get("/api/tickers")
 def get_tickers() -> list[dict]:
     """All tracked tickers with latest price and 1-day % change for the sidebar."""
-    symbols = [
-        "SPY",
-        "NVDA", "AAPL", "MSFT", "AMZN", "GOOGL", "GOOG", "AVGO", "META",
-        "TSLA", "WMT", "BRK-B", "LLY", "JPM", "MU", "AMD", "XOM",
-        "V", "INTC", "ORCL", "JNJ", "COST", "MA", "CAT", "BAC", "NFLX",
-    ]
     with get_conn() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
@@ -537,7 +578,7 @@ def get_tickers() -> list[dict]:
                 WHERE t.symbol = ANY(%s)
                 ORDER BY t.symbol
                 """,
-                (symbols,),
+                (TRACKED,),
             )
             rows = [dict(r) for r in cur.fetchall()]
 
@@ -553,7 +594,7 @@ def get_tickers() -> list[dict]:
             "pct_change": pct,
         })
 
-    order = {s: i for i, s in enumerate(symbols)}
+    order = {s: i for i, s in enumerate(TRACKED)}
     result.sort(key=lambda r: order.get(r["symbol"], 999))
     return result
 

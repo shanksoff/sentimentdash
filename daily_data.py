@@ -48,6 +48,82 @@ def fetch_recent_headlines(conn, symbol: str, limit: int = 7) -> list[dict]:
         return [dict(r) for r in cur.fetchall()]
 
 
+def fetch_top_headlines(conn, symbol: str, day: date | None = None, limit: int = 6) -> list[dict]:
+    """
+    The headlines that moved the mood most: on one day, or over the latest
+    three days with news. The same story from two feeds is listed once.
+    """
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            """
+            WITH scored AS (
+                -- Google News adds " - Publisher" to every title
+                SELECT CASE WHEN right(ra.headline, length(ra.source) + 3) = ' - ' || ra.source
+                            THEN left(ra.headline, -(length(ra.source) + 3))
+                            ELSE ra.headline END AS headline,
+                       ra.url, ra.source, ra.published_at, sr.score, sr.summary,
+                       (ra.published_at AT TIME ZONE 'UTC')::date AS day
+                FROM sentiment_results sr
+                JOIN rss_articles ra ON ra.id = sr.article_id
+                WHERE sr.ticker = %(symbol)s AND ra.published_at IS NOT NULL
+            ),
+            chosen AS (
+                SELECT * FROM scored
+                WHERE day = %(day)s
+                   OR (%(day)s::date IS NULL
+                       AND day IN (SELECT DISTINCT day FROM scored ORDER BY day DESC LIMIT 3))
+            ),
+            stories AS (
+                SELECT DISTINCT ON (lower(headline)) * FROM chosen ORDER BY lower(headline), published_at
+            )
+            SELECT headline, url, source, published_at, score, summary FROM stories
+            ORDER BY abs(score - 5.5) DESC, published_at DESC
+            LIMIT %(limit)s
+            """,
+            {"symbol": symbol, "day": day, "limit": limit},
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def fetch_market(conn, symbols: list[str], model_version: str, sessions: int = 22, mood_days: int = 28) -> list[dict]:
+    """
+    Everything the Today page needs, per stock: recent closes, recent daily mood
+    and the last logged signal. Raw days are sent so the page works out weekly
+    figures with the same code as the stock page, and the two always agree.
+    """
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            """
+            SELECT t.symbol, t.company_name,
+                   p.closes, p.as_of,
+                   COALESCE(m.daily, '[]') AS daily,
+                   s.signal, s.prob_up::float
+            FROM tickers t
+            LEFT JOIN LATERAL (
+                SELECT array_agg(r.close::float ORDER BY r.date) AS closes, MAX(r.date) AS as_of
+                FROM (SELECT date, close FROM price_history WHERE ticker = t.symbol
+                      ORDER BY date DESC LIMIT %(sessions)s) r
+            ) p ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT json_agg(json_build_object('date', d.date, 'score', d.avg_score, 'count', d.article_count)
+                                ORDER BY d.date) AS daily
+                FROM daily_sentiment d
+                WHERE d.ticker = t.symbol
+                  AND d.date > (SELECT MAX(date) FROM daily_sentiment WHERE ticker = t.symbol) - %(mood_days)s
+            ) m ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT l.signal, l.prob_up FROM prediction_log l
+                WHERE l.ticker = t.symbol AND l.model_version = %(version)s
+                ORDER BY l.as_of_date DESC NULLS LAST LIMIT 1
+            ) s ON TRUE
+            WHERE t.symbol = ANY(%(symbols)s)
+            ORDER BY t.symbol
+            """,
+            {"symbols": symbols, "version": model_version, "sessions": sessions, "mood_days": mood_days},
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
 def rollup_daily_sentiment(conn, symbol: str | None = None) -> int:
     """
     Save each day's average mood permanently. Must run before pruning.
@@ -217,3 +293,79 @@ def signal_accuracy(conn, symbol: str, model_version: str) -> dict:
             for r in rows[:10]
         ],
     }
+
+
+def track_record(conn) -> dict:
+    """
+    Every judged call across all stocks, per model version: overall, by month and
+    by stock. Repeat calls from one session count once. `recorded` is what the
+    first version originally stored for the same calls, before they were re-checked.
+    """
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            """
+            SELECT * FROM (
+                SELECT DISTINCT ON (ticker, model_version, as_of_date)
+                       ticker, model_version, as_of_date, outcome, correct, legacy_correct
+                FROM prediction_log
+                WHERE as_of_date IS NOT NULL
+                ORDER BY ticker, model_version, as_of_date, signal_date
+            ) one_per_session
+            WHERE correct IS NOT NULL
+            ORDER BY as_of_date
+            """
+        )
+        rows = cur.fetchall()
+
+    def tally(subset):
+        total = len(subset)
+        ups = sum(r["outcome"] for r in subset)
+        right = sum(r["correct"] for r in subset)
+        return {"total": total, "correct": right, "accuracy": round(right / total, 4),
+                "baseline_accuracy": round(max(ups, total - ups) / total, 4)}
+
+    def group(subset, name, key):
+        groups: dict = {}
+        for r in subset:
+            groups.setdefault(key(r), []).append(r)
+        return [{name: k, **tally(v)} for k, v in sorted(groups.items())]
+
+    result = {}
+    for version in sorted({r["model_version"] for r in rows}):
+        calls = [r for r in rows if r["model_version"] == version]
+        old = [r for r in calls if r["legacy_correct"] is not None]
+        result[version] = {
+            **tally(calls),
+            "from": str(calls[0]["as_of_date"]),
+            "to": str(calls[-1]["as_of_date"]),
+            "months": group(calls, "month", lambda r: r["as_of_date"].strftime("%Y-%m")),
+            "stocks": group(calls, "symbol", lambda r: r["ticker"]),
+            "recorded": {
+                "total": len(old),
+                "correct": sum(r["legacy_correct"] for r in old),
+                "accuracy": round(sum(r["legacy_correct"] for r in old) / len(old), 4),
+                "changed": sum(r["legacy_correct"] != r["correct"] for r in old),
+            } if old else None,
+        }
+    return result
+
+
+def fetch_mood_and_returns(conn, min_headlines: int = 3) -> list[dict]:
+    """One row per stock and trading day: mood, that day's return and the next day's."""
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            """
+            WITH p AS (
+                SELECT ticker, date,
+                       (close / LAG(close) OVER w - 1)::float  AS same_day,
+                       (LEAD(close) OVER w / close - 1)::float AS next_day
+                FROM price_history WINDOW w AS (PARTITION BY ticker ORDER BY date)
+            )
+            SELECT p.ticker, p.date, d.avg_score::float AS mood, p.same_day, p.next_day
+            FROM p JOIN daily_sentiment d USING (ticker, date)
+            WHERE d.article_count >= %s
+            ORDER BY p.date, p.ticker
+            """,
+            (min_headlines,),
+        )
+        return [dict(r) for r in cur.fetchall()]

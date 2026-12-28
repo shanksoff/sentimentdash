@@ -102,11 +102,57 @@ jobs:
         working-directory: frontend
         run: npm run lint
 
+      - name: Run tests
+        working-directory: frontend
+        run: npm test
+
+  # ── Docker images ───────────────────────────────────────────
+  # Builds exactly what the server will build, before anything is deployed
+  docker:
+    name: Build and check images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build images
+        run: |
+          docker build -q -f Dockerfile.frontend -t frontend . &
+          docker build -q -f Dockerfile.backend -t backend . &
+          wait %1 && wait %2
+          docker build -q -f Dockerfile.scheduler -t scheduler .
+
+      - name: Backend and scheduler start-up imports
+        run: |
+          docker run --rm backend python -c "import main; assert main.app.routes"
+          docker run --rm scheduler python -c "import scheduler; from database import MIGRATIONS_DIR as m; assert list(m.glob('*.sql'))"
+
+      - name: Website serves pages and caches correctly
+        run: |
+          docker run -d --name web --add-host backend:127.0.0.1 -p 8080:80 frontend
+          sleep 2
+          python3 - <<'PY'
+          import re, urllib.error, urllib.request
+          def get(path):
+              try:
+                  r = urllib.request.urlopen("http://localhost:8080" + path)
+              except urllib.error.HTTPError as e:
+                  r = e
+              return r.status, r.headers.get("Cache-Control"), r.headers.get_content_type(), r.read().decode()
+          for path in ("/", "/stock/NVDA/forecast", "/track-record"):
+              status, cache, kind, body = get(path)
+              assert (status, cache, kind) == (200, "no-cache", "text/html"), (path, status, cache, kind)
+          script = re.search(r'/assets/[^"]+[.]js', body).group()
+          status, cache, kind, _ = get(script)
+          assert status == 200 and "immutable" in cache and "javascript" in kind, (script, status, cache, kind)
+          assert get("/assets/index-from-an-old-deploy.js")[0] == 404
+          print("pages, scripts and caching OK")
+          PY
+
   # ── Deploy ───────────────────────────────────────────────────
   deploy:
     name: Deploy to server
     runs-on: ubuntu-latest
-    needs: [lint-python, test-python, lint-js]
+    needs: [lint-python, test-python, lint-js, docker]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
 
     steps:
