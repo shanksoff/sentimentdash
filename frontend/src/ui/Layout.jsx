@@ -1,7 +1,6 @@
-import { useEffect, useLayoutEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import Link from './Link'
 import Segmented from './Segmented'
-import '../design/design.css'
 
 const THEMES = [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']]
 
@@ -26,15 +25,7 @@ function ThemeChoice() {
 
 /** Page frame. `title` names the browser tab, `section` marks the current menu link. */
 export default function Layout({ title, section, children }) {
-  useLayoutEffect(() => {
-    document.documentElement.classList.add('sd')
-    applyTheme(savedTheme())
-    return () => document.documentElement.classList.remove('sd')
-  }, [])
-  useEffect(() => {
-    document.title = title
-    return () => { document.title = 'SentimentDash' }
-  }, [title])
+  useEffect(() => { document.title = title }, [title])
 
   const current = name => (name === section ? 'page' : undefined)
   return (
@@ -45,6 +36,8 @@ export default function Layout({ title, section, children }) {
           <strong>SentimentDash</strong>
           <Link to="/" aria-current={current('today')}>Today</Link>
           <Link to="/stock/SPY" aria-current={current('stock')}>Stocks</Link>
+          <Link to="/track-record" aria-current={current('record')}>Track record</Link>
+          <Link to="/how-it-works" aria-current={current('how')}>How it works</Link>
         </nav>
       </header>
       <main id="content" className="page">{children}</main>

@@ -173,3 +173,42 @@ def test_previous_code_still_works_after_migration(db):
 
 def test_sessions_helper_skips_weekends():
     assert all(d.weekday() < 5 for d in sessions(30))
+
+
+# ── Track record across all stocks ────────────────────────────
+
+
+def test_track_record_groups_calls_and_keeps_the_original_figures(db):
+    days = add_prices("SPY", [100, 101, 102, 103, 104, 105, 106], end=date(2026, 12, 4))   # crosses a month end
+    add_prices("MU", [100, 99, 98, 97, 96, 95, 94], end=date(2026, 12, 4))
+    add_signal("SPY", "Watch", days[0], version="v1")     # rose: right
+    add_signal("SPY", "Avoid", days[1], version="v1")     # rose: wrong, but was stored as right
+    add_signal("MU", "Avoid", days[0], version="v1")      # fell: right
+    add_signal("MU", "Hold", days[1], version="v1")       # no direction: not counted
+    add_signal("MU", "Watch", days[1], signal_date=days[1] + timedelta(days=9))   # v2, fell: wrong
+    run_sql("UPDATE prediction_log SET legacy_correct = TRUE WHERE signal <> 'Hold' AND model_version = 'v1'")
+    conn_call(dd.resolve_outcomes)
+
+    r = conn_call(dd.track_record)
+    assert set(r) == {"v1", "v2"}
+    v1 = r["v1"]
+    assert (v1["total"], v1["correct"], v1["accuracy"], v1["baseline_accuracy"]) == (3, 2, 0.6667, 0.6667)
+    assert v1["recorded"] == {"total": 3, "correct": 3, "accuracy": 1.0, "changed": 1}
+    assert [(s["symbol"], s["correct"], s["total"]) for s in v1["stocks"]] == [("MU", 1, 1), ("SPY", 1, 2)]
+    assert sum(m["total"] for m in v1["months"]) == 3
+    assert (r["v2"]["accuracy"], r["v2"]["recorded"]) == (0.0, None)
+
+
+def test_track_record_is_empty_before_any_results(db):
+    assert conn_call(dd.track_record) == {}
+
+
+def test_mood_is_paired_with_the_right_days_return(db):
+    add_prices("SPY", [100, 110, 99], end=date(2026, 12, 24))
+    for i in range(3):
+        add_article("SPY", "2026-12-23", 7, f"u{i}")
+    add_article("SPY", "2026-12-24", 7, "thin")      # one headline: too few to count
+    conn_call(dd.rollup_daily_sentiment)
+    row, = conn_call(dd.fetch_mood_and_returns)
+    assert (str(row["date"]), row["mood"]) == ("2026-12-23", 7.0)
+    assert row["same_day"] == pytest.approx(0.10) and row["next_day"] == pytest.approx(-0.10)

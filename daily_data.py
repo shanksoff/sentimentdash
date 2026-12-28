@@ -293,3 +293,79 @@ def signal_accuracy(conn, symbol: str, model_version: str) -> dict:
             for r in rows[:10]
         ],
     }
+
+
+def track_record(conn) -> dict:
+    """
+    Every judged call across all stocks, per model version: overall, by month and
+    by stock. Repeat calls from one session count once. `recorded` is what the
+    first version originally stored for the same calls, before they were re-checked.
+    """
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            """
+            SELECT * FROM (
+                SELECT DISTINCT ON (ticker, model_version, as_of_date)
+                       ticker, model_version, as_of_date, outcome, correct, legacy_correct
+                FROM prediction_log
+                WHERE as_of_date IS NOT NULL
+                ORDER BY ticker, model_version, as_of_date, signal_date
+            ) one_per_session
+            WHERE correct IS NOT NULL
+            ORDER BY as_of_date
+            """
+        )
+        rows = cur.fetchall()
+
+    def tally(subset):
+        total = len(subset)
+        ups = sum(r["outcome"] for r in subset)
+        right = sum(r["correct"] for r in subset)
+        return {"total": total, "correct": right, "accuracy": round(right / total, 4),
+                "baseline_accuracy": round(max(ups, total - ups) / total, 4)}
+
+    def group(subset, name, key):
+        groups: dict = {}
+        for r in subset:
+            groups.setdefault(key(r), []).append(r)
+        return [{name: k, **tally(v)} for k, v in sorted(groups.items())]
+
+    result = {}
+    for version in sorted({r["model_version"] for r in rows}):
+        calls = [r for r in rows if r["model_version"] == version]
+        old = [r for r in calls if r["legacy_correct"] is not None]
+        result[version] = {
+            **tally(calls),
+            "from": str(calls[0]["as_of_date"]),
+            "to": str(calls[-1]["as_of_date"]),
+            "months": group(calls, "month", lambda r: r["as_of_date"].strftime("%Y-%m")),
+            "stocks": group(calls, "symbol", lambda r: r["ticker"]),
+            "recorded": {
+                "total": len(old),
+                "correct": sum(r["legacy_correct"] for r in old),
+                "accuracy": round(sum(r["legacy_correct"] for r in old) / len(old), 4),
+                "changed": sum(r["legacy_correct"] != r["correct"] for r in old),
+            } if old else None,
+        }
+    return result
+
+
+def fetch_mood_and_returns(conn, min_headlines: int = 3) -> list[dict]:
+    """One row per stock and trading day: mood, that day's return and the next day's."""
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            """
+            WITH p AS (
+                SELECT ticker, date,
+                       (close / LAG(close) OVER w - 1)::float  AS same_day,
+                       (LEAD(close) OVER w / close - 1)::float AS next_day
+                FROM price_history WINDOW w AS (PARTITION BY ticker ORDER BY date)
+            )
+            SELECT p.ticker, p.date, d.avg_score::float AS mood, p.same_day, p.next_day
+            FROM p JOIN daily_sentiment d USING (ticker, date)
+            WHERE d.article_count >= %s
+            ORDER BY p.date, p.ticker
+            """,
+            (min_headlines,),
+        )
+        return [dict(r) for r in cur.fetchall()]

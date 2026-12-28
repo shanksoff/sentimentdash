@@ -9,6 +9,7 @@ arima_forecast               Auto-ARIMA 7-day price forecast with 95 % CI
 binary_prediction            Random Forest 5-day up/down classifier → Watch/Hold/Avoid
 price_decomposition          STL decomposition → trend / seasonal / residual components
 rolling_correlation          Rolling Pearson correlation: sentiment vs same-day return
+mood_price_link              Pooled mood vs same-day and next-day return, with a 95 % range
 trailing_performance         1M / 3M / 6M / 12M price change from stored closes
 """
 
@@ -555,3 +556,53 @@ def trailing_performance(price_rows: list[dict]) -> dict:
         if start and closes[start]:
             result[f"perf_{months}m"] = round(closes[latest] / closes[start] - 1, 6)
     return result
+
+
+# ── Does mood lead prices, or follow them? ────────────────────────────────────
+
+MIN_LINK_DAYS = 10
+
+
+def mood_price_link(rows: list[dict], draws: int = 2000) -> dict:
+    """
+    Correlation of daily mood with the same day's and the next day's return,
+    pooled across stocks after removing each stock's own average and scale.
+
+    Stocks move together, so 26 of them on one day are not 26 separate facts.
+    The 95 % range therefore resamples whole days, not single rows.
+    rows: { ticker, date, mood, same_day, next_day }
+    """
+    def link(key):
+        by_stock: dict[str, list] = {}
+        for r in rows:
+            if r[key] is not None:
+                by_stock.setdefault(r["ticker"], []).append((r["date"], r["mood"], r[key]))
+
+        sums: dict = {}   # date -> [Σxy, Σxx, Σyy] of the standardised values
+        n = 0
+        for obs in by_stock.values():
+            x = np.array([o[1] for o in obs])
+            y = np.array([o[2] for o in obs])
+            if len(obs) < 5 or x.std() == 0 or y.std() == 0:
+                continue
+            x, y = (x - x.mean()) / x.std(), (y - y.mean()) / y.std()
+            n += len(obs)
+            for (d, _, _), a, b in zip(obs, x, y):
+                s = sums.setdefault(d, np.zeros(3))
+                s += (a * b, a * a, b * b)
+        if len(sums) < MIN_LINK_DAYS:
+            return None
+
+        days = np.array(list(sums.values()))
+
+        def corr(total):
+            return total[..., 0] / np.sqrt(total[..., 1] * total[..., 2])
+
+        picks = np.random.default_rng(0).integers(0, len(days), (draws, len(days)))
+        low, high = np.percentile(corr(days[picks].sum(axis=1)), [2.5, 97.5])
+        return {"r": round(float(corr(days.sum(axis=0))), 3), "low": round(float(low), 3),
+                "high": round(float(high), 3), "n": n, "days": len(days)}
+
+    dates = sorted(str(r["date"]) for r in rows)
+    return {"same_day": link("same_day"), "next_day": link("next_day"),
+            "from": dates[0] if dates else None, "to": dates[-1] if dates else None}

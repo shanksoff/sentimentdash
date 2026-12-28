@@ -1,4 +1,4 @@
-import { bigUsd, usd } from '../../lib/format'
+import { bigUsd, signedPct, tone, usd } from '../../lib/format'
 import { useApi } from '../../lib/useApi'
 import Load from '../../ui/Load'
 
@@ -16,6 +16,21 @@ function Range({ low, high, last }) {
       <span className="bar" aria-hidden="true"><i style={{ width: `${Math.max(2, at)}%`, background: 'var(--ink)' }} /></span>
       <p className="row between small muted"><span>Low {usd(low)}</span><span>High {usd(high)}</span></p>
     </div>
+  )
+}
+
+const PERIODS = [['1 month', 'perf_1m'], ['3 months', 'perf_3m'], ['6 months', 'perf_6m'], ['12 months', 'perf_12m']]
+
+function Changes({ data }) {
+  return (
+    <dl className="facts">
+      {PERIODS.map(([label, key]) => (
+        <div key={key} className="inset">
+          <dt>{label}</dt>
+          <dd className={data[key] == null ? undefined : tone(data[key])}>{data[key] == null ? 'Not enough history' : signedPct(data[key] * 100)}</dd>
+        </div>
+      ))}
+    </dl>
   )
 }
 
@@ -38,9 +53,14 @@ function Income({ rows }) {
 
 export default function Financials({ symbol, last }) {
   const facts = useApi(`/api/fundamentals/${symbol}`)
+  const changes = useApi(`/api/performance/${symbol}`)
   const income = useApi(`/api/income-statement/${symbol}`)
   return (
     <div className="stack" style={{ gap: 28 }}>
+      <div className="stack">
+        <h2>Price change over time</h2>
+        <Load request={changes} what="the price changes" height={80}>{data => <Changes data={data} />}</Load>
+      </div>
       <Load request={facts} what="the company figures" height={240}>
         {f => (
           <>

@@ -1,50 +1,31 @@
-# S&P 500 Sentiment Dashboard
+# SentimentDash
 
-A full-stack analytics dashboard that combines real-time news sentiment, machine learning signals, and time-series analysis for 26 S&P 500 stocks. Built to explore whether AI-scored financial news can meaningfully inform market analysis.
+Does the mood of the news say anything useful about stock prices? SentimentDash scores hundreds of headlines a day for 26 large US stocks and funds, compares them with prices, and checks its own predictions in public.
 
 **Live → [sentimentdash.shanksoff.com](https://sentimentdash.shanksoff.com)**
 
-![Dashboard screenshot](docs/screenshot.png)
+![Today page: a map of news mood against weekly price change](docs/screenshot.png)
 
 ---
 
-## Features
+## What I found
 
-**Sentiment Analysis**
-- Scrapes financial RSS feeds (Seeking Alpha, Yahoo Finance, Moomoo, and others) daily for each ticker
-- Each headline is scored 1–10 by Gemini AI — 1 = strongly bearish, 10 = strongly bullish
-- Daily average sentiment overlaid directly on the price chart as amber dots
+- **The first model was worse than a simple guess.** It looked right 55% of the time. Re-checking all 2,854 calls against stored prices showed the real figure was 47%, against 52% for always guessing the more common direction.
+- **662 results had been stored wrong**, and most of the errors flattered the model. Every result now keeps the two prices it was judged on.
+- **News follows prices more than it predicts them.** Mood correlates 0.43 with the same day's price change (95% range 0.34 to 0.51), and only 0.12 with the next day's (0.02 to 0.22). This is an early result from 19 trading days.
 
-**ML Signal — Leaning up / Unclear / Leaning down**
-- Random Forest classifier trained on about a year of price and sentiment features per ticker
-- Features: RSI, Bollinger Band position, price momentum (5d/10d), rolling sentiment averages
-- Outputs a directional signal with probability of an upward move over 5 trading days
-- Every signal is judged on real closes 5 trading days later and shown against a naive baseline
+Figures are from December 2026. The [Track record](https://sentimentdash.shanksoff.com/track-record) page shows current ones.
 
-**ARIMA Price Forecast**
-- Auto-ARIMA model fit to about a year of closing prices, forecasting 7 trading days ahead
-- 95% confidence interval shown — widens with recent volatility
-- Momentum drift applied so forecasts reflect recent trend direction
+## The site
 
-**Time-Series Analysis**
-- **STL Decomposition** — breaks price into trend, weekly seasonal, and residual components using LOESS smoothing
-- **Rolling Correlation** — 14-day and 30-day Pearson correlation between sentiment and same-day returns, showing whether the sentiment signal is currently predictive
+| Page | Question it answers |
+|---|---|
+| **Today** | What's interesting right now? A map of news mood against price for every stock |
+| **Stocks** | How is this one doing, and why? Price and mood, the signal, headlines, forecast, financials and statistics |
+| **Track record** | Can I trust it? Every prediction, judged on real prices beside a baseline |
+| **How it works** | How was it built, and what can't it tell me? |
 
-**Regression Analysis**
-- Scatter plot of daily sentiment vs next-day price return with OLS regression line
-- R² and p-value displayed — quantifies how much sentiment explains return variance
-
-**Volatility**
-- 30-day rolling annualised volatility with colour-coded risk bands (low / moderate / high)
-
-**Fundamentals**
-- P/E, P/B, P/S, EPS, ROE, D/E, dividend data, 52-week range bar
-- Sourced from Yahoo Finance
-
-**AI Analyst Briefing**
-- Gemini AI synthesises price action, sentiment, forecast, and ML signal into a short natural-language briefing
-- Tone (Bullish / Neutral / Bearish) and confidence level inferred from data
-- Includes an interactive Q&A: ask follow-up questions about any ticker with streaming responses
+The design rules are in [DESIGN.md](DESIGN.md), and the reasoning behind the data model is in [docs/adr](docs/adr).
 
 ---
 
@@ -52,7 +33,7 @@ A full-stack analytics dashboard that combines real-time news sentiment, machine
 
 | Layer | Technology |
 |---|---|
-| Frontend | React 18, Vite, Tailwind CSS, Recharts |
+| Frontend | React 18, Vite, hand-written CSS and SVG charts |
 | Backend | Python, FastAPI, Uvicorn |
 | Database | PostgreSQL |
 | AI / ML | Gemini AI (sentiment scoring + analyst briefing), scikit-learn (Random Forest), statsmodels (STL / ARIMA), pmdarima (auto-ARIMA) |
@@ -78,7 +59,8 @@ RSS Feeds ──► scheduler.py ──► PostgreSQL ◄── Yahoo Finance
 - **`scheduler.py`** runs daily — scrapes RSS feeds, scores headlines with Gemini, resolves ML prediction outcomes, refreshes price data
 - **`analytics.py`** — all statistical models (pure Python, no heavy framework dependency)
 - **`main.py`** — FastAPI REST API, serves all data to the frontend
-- **Frontend** — single-page React app, 4-column desktop layout with full mobile support
+- **`daily_data.py`** — permanent daily mood, signal results and the track record
+- **Frontend** — four-page React app, light and dark, desktop and phone
 
 ---
 
@@ -119,8 +101,10 @@ psql -U postgres -d your_db -f init_db.sql
 ### 4. Start the backend
 
 ```bash
-uvicorn main:app --reload --port 8000
+RUN_MIGRATIONS=1 uvicorn main:app --reload --port 8000
 ```
+
+`RUN_MIGRATIONS=1` lets the app update the database schema. Use it only on your own database, never while connected to production.
 
 ### 5. Start the frontend
 
@@ -132,17 +116,27 @@ npm run dev
 
 The frontend proxies `/api/*` to `localhost:8000` via Vite config.
 
-### 6. (Optional) Run the scheduler once to seed data
+### 6. Seed data
 
 ```bash
-python scheduler.py --once
+python scheduler.py
+```
+
+This collects and scores the latest news, then waits for the next nightly run.
+
+### Tests
+
+```bash
+pip install -r requirements-dev.txt pgserver
+python -m pytest
+cd frontend && npm test
 ```
 
 ---
 
 ## Methodology
 
-All models and data sources are explained in detail inside the dashboard via the **🔬 How it works** button in the top header. Summary:
+All models and data sources are explained in detail inside the dashboard on the **How it works** page. Summary:
 
 | Model | Approach |
 |---|---|

@@ -3,7 +3,7 @@ import LineChart from '../../charts/LineChart'
 import ScatterChart from '../../charts/ScatterChart'
 import { axisUsd, usd } from '../../lib/format'
 import { useApi } from '../../lib/useApi'
-import { bollingerBands, macd, rollingVolatility, rsi } from '../../utils/indicators'
+import { bollingerBands, macd, rollingVolatility, rsi } from '../../lib/indicators'
 import Load from '../../ui/Load'
 
 const SHOWN = 90 // trading days in each chart

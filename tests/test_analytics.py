@@ -77,3 +77,39 @@ def test_months_before_clamps_to_month_end():
     assert analytics._months_before(date(2026, 3, 31), 1) == date(2026, 2, 28)
     assert analytics._months_before(date(2026, 1, 15), 12) == date(2025, 1, 15)
     assert timedelta(0) == analytics._months_before(date(2026, 1, 15), 1) - date(2025, 12, 15)
+
+
+def link_rows(days=40, stocks=6, same=0.0, seed=0):
+    """Mood that echoes the same day's return with strength `same`, and says nothing about the next."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for s in range(stocks):
+        ret = rng.normal(0, 0.02, days + 1)
+        for d in range(days):
+            mood = 5 + s + same * ret[d] / 0.02 + rng.normal(0, 1)
+            rows.append({"ticker": f"S{s}", "date": date(2026, 1, 1) + timedelta(days=d), "mood": mood,
+                         "same_day": ret[d], "next_day": ret[d + 1] if d < days - 1 else None})
+    return rows
+
+
+def test_link_finds_news_that_follows_prices():
+    r = analytics.mood_price_link(link_rows(same=1.0))
+    assert r["same_day"]["r"] == pytest.approx(0.7, abs=0.1) and r["same_day"]["low"] > 0.5
+    assert r["next_day"]["low"] < 0 < r["next_day"]["high"]
+    assert (r["same_day"]["n"], r["next_day"]["n"], r["same_day"]["days"]) == (240, 234, 40)
+
+
+def test_link_range_widens_when_every_stock_moves_together():
+    """26 copies of one stock are one stock's worth of evidence."""
+    one = link_rows(stocks=1, same=0.4)
+    copies = [{**r, "ticker": f"C{i}"} for r in one for i in range(20)]
+    a, b = (analytics.mood_price_link(x)["same_day"] for x in (one, copies))
+    assert b["high"] - b["low"] == pytest.approx(a["high"] - a["low"], abs=0.02)
+
+
+def test_link_says_nothing_from_too_little_data():
+    r = analytics.mood_price_link(link_rows(days=8))
+    assert r["same_day"] is None and r["next_day"] is None
+    assert analytics.mood_price_link([]) == {"same_day": None, "next_day": None, "from": None, "to": None}
+    flat = [{**r, "mood": 5.0} for r in link_rows()]
+    assert analytics.mood_price_link(flat)["same_day"] is None

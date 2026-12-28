@@ -11,6 +11,8 @@ GET /api/fundamentals/{ticker}           All key metrics + dividend data
 GET /api/income-statement/{ticker}       5-year income statement table
 GET /api/performance/{ticker}            Price change (1M / 3M / 6M / 12M)
 GET /api/market                          Recent prices, mood and signal for every stock
+GET /api/track-record                    Every judged call, by model version
+GET /api/mood-link                       Does mood lead prices or follow them?
 GET /api/status                          How fresh the data is
 GET /api/forecast/{ticker}               Auto-ARIMA 7-day price forecast
 GET /api/regression/{ticker}             Sentiment → return regression stats
@@ -44,6 +46,7 @@ from analytics import (
     MODEL_VERSION,
     arima_forecast,
     binary_prediction,
+    mood_price_link,
     price_decomposition,
     rolling_correlation,
     sentiment_return_regression,
@@ -52,11 +55,13 @@ from analytics import (
 from daily_data import (
     fetch_daily_sentiment,
     fetch_market,
+    fetch_mood_and_returns,
     fetch_price_rows,
     fetch_recent_headlines,
     fetch_top_headlines,
     rollup_daily_sentiment,
     signal_accuracy,
+    track_record,
 )
 from database import close_pool, get_conn, init_pool, run_migrations
 from fetch_market_data import upsert_price_history, upsert_ticker
@@ -530,6 +535,21 @@ def get_market() -> list[dict]:
     """Recent prices, mood and signal for every tracked stock, for the Today page."""
     with get_conn() as conn:
         return fetch_market(conn, TRACKED, MODEL_VERSION)
+
+
+@app.get("/api/track-record")
+def get_track_record() -> dict:
+    """Every judged call across all stocks, by model version."""
+    with get_conn() as conn:
+        return {"current": MODEL_VERSION, "versions": track_record(conn)}
+
+
+@app.get("/api/mood-link")
+def get_mood_link() -> dict:
+    """Does news mood lead prices, or follow them?"""
+    with get_conn() as conn:
+        rows = fetch_mood_and_returns(conn)
+    return mood_price_link(rows)
 
 
 @app.get("/api/tickers")

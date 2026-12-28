@@ -1,7 +1,7 @@
 ---
 version: 1
 name: SentimentDash
-status: Target design. The live site still uses the old "Terminal Mint" layout until each page is rebuilt.
+status: In use. All four pages follow this file.
 description: >
   A calm, rounded, data-first dashboard about one question: does news mood say anything about stock prices?
   Soft grey ground, borderless cards with continuous corners, one mint accent, large plain numbers.
@@ -227,6 +227,7 @@ Target: WCAG 2.2 AA.
 - Link previews are the same for every stock. Per-stock previews need the server to write the page's tags.
 - `corner-shape` is missing in some browsers, which show normal rounded corners.
 - The map has been checked with 25 stocks. More than about 40 will need grouping or filtering.
+- The deep dive has seven charts, which is a lot. Watch whether visitors open it.
 - The mood limits (5.4 and 6.2) were chosen by eye from four weeks of data. Review them after three months of history.
 
 ## Iteration guide
