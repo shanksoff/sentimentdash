@@ -130,6 +130,39 @@ def test_migration_keeps_old_results_and_recomputes_them(raw_db):
     assert run_sql("SELECT outcome FROM prediction_log") == [(1,)]
 
 
+@pytest.mark.parametrize("setting", [None, "0", "true"])
+def test_a_laptop_cannot_migrate_the_production_database(raw_db, monkeypatch, setting):
+    if setting is None:
+        monkeypatch.delenv("RUN_MIGRATIONS")
+    else:
+        monkeypatch.setenv("RUN_MIGRATIONS", setting)
+    with pytest.raises(RuntimeError, match="Nothing was changed"):
+        database.run_migrations()
+    tables = {r[0] for r in run_sql("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")}
+    assert not tables & {"daily_sentiment", "schema_migrations"}
+
+
+def test_a_laptop_works_normally_once_the_server_has_migrated(db, monkeypatch):
+    monkeypatch.delenv("RUN_MIGRATIONS")
+    assert database.run_migrations() == []
+
+
+def test_two_processes_starting_together_migrate_once(raw_db):
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(3) as ex:
+        results = list(ex.map(lambda _: database.run_migrations(), range(3)))
+    assert sorted(map(len, results)) == [0, 0, 1]
+
+
+def test_only_the_server_setup_turns_migrations_on():
+    from conftest import ROOT
+    compose = (ROOT / "docker-compose.yml").read_text()
+    for service in ("backend", "scheduler"):
+        block = compose.split(f"\n  {service}:\n")[1].split("\n\n")[0]
+        assert 'RUN_MIGRATIONS: "1"' in block
+    assert "RUN_MIGRATIONS" not in (ROOT / ".env.example").read_text()
+
+
 def test_previous_code_still_works_after_migration(db):
     """Rollback safety: the old INSERT knows nothing about the new columns."""
     run_sql("INSERT INTO prediction_log (ticker, signal_date, signal, prob_up, horizon_days, outcome_date) "

@@ -41,6 +41,7 @@ def raw_db(pg_url, monkeypatch):
         cur.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public; SET TIME ZONE 'UTC'")
         cur.execute((ROOT / "init_db.sql").read_text())
     admin.close()
+    monkeypatch.setenv("RUN_MIGRATIONS", "1")
     monkeypatch.setattr(database, "_pool", psycopg2.pool.ThreadedConnectionPool(1, 5, pg_url))
     yield
     database.close_pool()

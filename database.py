@@ -54,22 +54,47 @@ def get_conn():
         _pool.putconn(conn)
 
 
+def _applied_migrations(cur) -> set[str]:
+    cur.execute("SELECT to_regclass('schema_migrations') IS NOT NULL")
+    if not cur.fetchone()[0]:
+        return set()
+    cur.execute("SELECT name FROM schema_migrations")
+    return {r[0] for r in cur.fetchall()}
+
+
 def run_migrations() -> list[str]:
-    """Apply each migrations/*.sql file once, in name order. Returns those applied."""
+    """
+    Apply each new migrations/*.sql file once, in name order. Returns those applied.
+
+    Only changes the database when RUN_MIGRATIONS=1, which docker-compose.yml sets
+    on the server. Anywhere else, such as a laptop tunnelled to the production
+    database, it refuses to start rather than change data ahead of a deploy.
+    """
     files = sorted(MIGRATIONS_DIR.glob("*.sql"))
     if not files:
         raise RuntimeError(f"No migrations found in {MIGRATIONS_DIR} — is it in the Docker image?")
-    applied = []
     with get_conn() as conn:
         with conn.cursor() as cur:
+            pending = [f for f in files if f.name not in _applied_migrations(cur)]
+            if not pending:
+                conn.rollback()
+                return []
+            if os.getenv("RUN_MIGRATIONS") != "1":
+                raise RuntimeError(
+                    f"The database is missing {', '.join(f.name for f in pending)}. Nothing was changed. "
+                    "Deploy first, or set RUN_MIGRATIONS=1 if this is your own test database."
+                )
             cur.execute("SELECT pg_advisory_xact_lock(%s)", (_MIGRATION_LOCK,))
             cur.execute(
                 "CREATE TABLE IF NOT EXISTS schema_migrations "
                 "(name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
             )
+            # Another process may have finished while we waited. Read the table itself:
+            # to_regclass can still answer from a lookup cached before the wait.
             cur.execute("SELECT name FROM schema_migrations")
             done = {r[0] for r in cur.fetchall()}
-            for f in files:
+            applied = []
+            for f in pending:
                 if f.name not in done:
                     cur.execute(f.read_text())
                     cur.execute("INSERT INTO schema_migrations (name) VALUES (%s)", (f.name,))
