@@ -15,14 +15,14 @@ A full-stack analytics dashboard that combines real-time news sentiment, machine
 - Each headline is scored 1–10 by Gemini AI — 1 = strongly bearish, 10 = strongly bullish
 - Daily average sentiment overlaid directly on the price chart as amber dots
 
-**ML Signal — Watch / Hold / Avoid**
-- Random Forest classifier trained on 60+ days of price and sentiment features per ticker
+**ML Signal — Leaning up / Unclear / Leaning down**
+- Random Forest classifier trained on about a year of price and sentiment features per ticker
 - Features: RSI, Bollinger Band position, price momentum (5d/10d), rolling sentiment averages
 - Outputs a directional signal with probability of an upward move over 5 trading days
-- Signal accuracy tracked and displayed in the UI
+- Every signal is judged on real closes 5 trading days later and shown against a naive baseline
 
 **ARIMA Price Forecast**
-- Auto-ARIMA model fit to 60 days of closing prices, forecasting 7 trading days ahead
+- Auto-ARIMA model fit to about a year of closing prices, forecasting 7 trading days ahead
 - 95% confidence interval shown — widens with recent volatility
 - Momentum drift applied so forecasts reflect recent trend direction
 
@@ -148,7 +148,7 @@ All models and data sources are explained in detail inside the dashboard via the
 |---|---|
 | Sentiment scoring | Gemini AI scores each headline 1–10 on a bullish–bearish scale |
 | ML Signal | Random Forest classifier on price + sentiment features, 5-day horizon |
-| Forecast | Auto-ARIMA on 60 days of closing prices, 7-day horizon |
+| Forecast | Auto-ARIMA on about a year of closing prices, 7-day horizon |
 | Decomposition | STL with LOESS smoothing, period = 5 trading days |
 | Rolling correlation | Pearson correlation in a rolling window (14d / 30d) |
 | Regression | OLS: daily sentiment → next-day log return |

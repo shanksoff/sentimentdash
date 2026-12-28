@@ -11,7 +11,6 @@ import { bollingerBands, rsi as calcRSI, macd as calcMACD } from '../utils/indic
 function mergeData(priceData, sentimentData) {
   // sentimentData is pre-aggregated: [{date: "2025-05-14", score: 6.23}, ...]
   const priceDates = priceData.map(p => p.date).sort()
-  const lastPriceDate = priceDates[priceDates.length - 1]
 
   // Map each daily sentiment date to the nearest trading day
   const avgSent = {}
@@ -20,7 +19,8 @@ function mergeData(priceData, sentimentData) {
     let date = s.date
     if (!priceDates.includes(date)) {
       const earlier = priceDates.filter(d => d <= date)
-      date = earlier.length ? earlier[earlier.length - 1] : lastPriceDate
+      if (!earlier.length) return // mood from before the price history starts
+      date = earlier[earlier.length - 1]
     }
     // If multiple calendar days map to same trading day, average them
     if (avgSent[date] == null) avgSent[date] = []

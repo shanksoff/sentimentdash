@@ -9,9 +9,11 @@ arima_forecast               Auto-ARIMA 7-day price forecast with 95 % CI
 binary_prediction            Random Forest 5-day up/down classifier → Watch/Hold/Avoid
 price_decomposition          STL decomposition → trend / seasonal / residual components
 rolling_correlation          Rolling Pearson correlation: sentiment vs same-day return
+trailing_performance         1M / 3M / 6M / 12M price change from stored closes
 """
 
 import warnings
+from calendar import monthrange
 from datetime import date as date_cls, timedelta
 
 import numpy as np
@@ -167,6 +169,12 @@ FEATURE_NAMES = ["RSI", "MACD Hist", "5d Momentum", "10d Momentum",
 
 HORIZON = 5   # trading days ahead to predict
 
+# Bump whenever the signal's inputs or rules change, so results never mix.
+# v2: uses the latest close (v1 used one 5 sessions old) and symmetric cut-offs
+MODEL_VERSION = "v2"
+WATCH_MIN = 0.60
+AVOID_MAX = 0.40
+
 
 def binary_prediction(
     price_rows: list[dict],
@@ -184,7 +192,8 @@ def binary_prediction(
     Returns
     -------
     dict with keys:
-      signal          : "Watch" | "Hold" | "Avoid"
+      signal          : "Watch" | "Hold" | "Avoid" (shown as Leaning up / Unclear / Leaning down)
+      as_of           : date of the last close the signal used
       prob_up         : float 0-1 — model probability of price rising
       n_samples       : int  — training set size
       train_accuracy  : float — in-sample accuracy (honest caveat: overfits on small n)
@@ -251,19 +260,9 @@ def binary_prediction(
     X = np.array(X, dtype=float)
     y = np.array(y, dtype=int)
 
-    # If all labels are the same class, RF can't train — but the uniform
-    # direction is itself a strong trend signal, so surface it directly.
+    # With only one outcome in the history there is nothing to learn from
     if len(np.unique(y)) < 2:
-        dominant = int(y[0])
-        return {
-            "signal":             "Watch" if dominant == 1 else "Avoid",
-            "prob_up":            0.82 if dominant == 1 else 0.18,
-            "n_samples":          len(X),
-            "cv_accuracy":        None,
-            "feature_importance": [],
-            "horizon_days":       HORIZON,
-            "trend_note":         "strong_uptrend" if dominant == 1 else "strong_downtrend",
-        }
+        return {"error": "no_variation", "n_samples": len(X)}
 
     scaler = StandardScaler()
     X_scaled = scaler.fit_transform(X)
@@ -285,17 +284,19 @@ def binary_prediction(
             min_samples_leaf=3, min_samples_split=6,
             random_state=42, class_weight="balanced",
         ))
-        tscv = TimeSeriesSplit(n_splits=n_splits)
+        # Labels look HORIZON days ahead, so leave that gap between train and test
+        tscv = TimeSeriesSplit(n_splits=n_splits, gap=HORIZON)
         cv_scores = cross_val_score(pipe, X, y, cv=tscv, scoring="accuracy")
-        cv_accuracy = float(np.mean(cv_scores))
+        mean = float(np.mean(cv_scores))
+        cv_accuracy = None if np.isnan(mean) else mean  # NaN is not valid JSON
     else:
         cv_accuracy = None   # too few samples for meaningful CV
 
     clf.fit(X_scaled, y)
 
     # ── Predict on the latest complete feature row ────────────────────────────
-    # Find last index where all features are valid (not in the HORIZON gap)
-    latest_i = n - HORIZON - 1
+    # The newest close has no label yet, but its features are known today
+    latest_i = n - 1
     while latest_i >= 0 and any(v is None for v in [
         rsi_arr[latest_i], hist_arr[latest_i],
         vol_arr[latest_i], pct_b_arr[latest_i],
@@ -328,9 +329,9 @@ def binary_prediction(
         prob_up = float(proba[list(clf.classes_).index(1)])
 
     # ── Signal ────────────────────────────────────────────────────────────────
-    if prob_up >= 0.60:
+    if prob_up >= WATCH_MIN:
         signal = "Watch"
-    elif prob_up >= 0.45:
+    elif prob_up >= AVOID_MAX:
         signal = "Hold"
     else:
         signal = "Avoid"
@@ -348,6 +349,8 @@ def binary_prediction(
         "cv_accuracy":       round(cv_accuracy, 4) if cv_accuracy is not None else None,
         "feature_importance": importance,
         "horizon_days":      HORIZON,
+        "as_of":             dates[latest_i],
+        "model_version":     MODEL_VERSION,
     }
 
 
@@ -525,3 +528,30 @@ def rolling_correlation(
             points.append({"date": d, **row})
 
     return {"points": points}
+
+
+# ── Trailing performance ──────────────────────────────────────────────────────
+
+
+def _months_before(d: date_cls, months: int) -> date_cls:
+    y, m = divmod(d.year * 12 + d.month - 1 - months, 12)
+    return date_cls(y, m + 1, min(d.day, monthrange(y, m + 1)[1]))
+
+
+def trailing_performance(price_rows: list[dict]) -> dict:
+    """
+    Price change over 1, 3, 6 and 12 calendar months, as decimals, measured to
+    the latest stored close. A period the history does not reach back to is None.
+    """
+    result = {"perf_1m": None, "perf_3m": None, "perf_6m": None, "perf_12m": None, "as_of": None}
+    closes = {date_cls.fromisoformat(str(r["date"])[:10]): float(r["close"]) for r in price_rows}
+    if not closes:
+        return result
+
+    latest = max(closes)
+    result["as_of"] = str(latest)
+    for months in (1, 3, 6, 12):
+        start = max((d for d in closes if d <= _months_before(latest, months)), default=None)
+        if start and closes[start]:
+            result[f"perf_{months}m"] = round(closes[latest] / closes[start] - 1, 6)
+    return result

@@ -44,7 +44,7 @@ function Bubble({ role, text, streaming }) {
 
 // ─── Main component ───────────────────────────────────────────
 
-export default function AnalysisPanel({ data, loading, ticker }) {
+export default function AnalysisPanel({ data, error, loading, ticker }) {
   const [chat, setChat]       = useState([])
   const [asking, setAsking]   = useState(false)
   const bottomRef             = useRef(null)
@@ -119,6 +119,17 @@ export default function AnalysisPanel({ data, loading, ticker }) {
       <div className="card flex items-center gap-3 text-slate-500 text-sm">
         <div className="w-4 h-4 border-2 border-t-transparent rounded-full animate-spin shrink-0" style={{ borderColor: '#00E5B3', borderTopColor: 'transparent' }} />
         Generating AI analysis…
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div className="card text-sm" role="status">
+        <h2 className="font-semibold text-slate-300 mb-1">AI Analyst Briefing</h2>
+        <p className="text-xs text-slate-400 leading-relaxed">
+          {error} Prices, charts and the signal are not affected.
+        </p>
       </div>
     )
   }

@@ -11,7 +11,9 @@ import logging
 from datetime import datetime
 
 from google import genai
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
+
+from gemini_errors import should_retry
 
 log = logging.getLogger("uvicorn.error")
 
@@ -43,6 +45,10 @@ Respond with ONLY a valid JSON object (no markdown, no code fences) matching thi
   "key_risk": "<1 sentence describing the main risk or uncertainty for this ticker right now>",
   "confidence": "Low" | "Medium" | "High"
 }}"""
+
+
+# The model is stored as Watch/Hold/Avoid; readers see neutral wording
+SIGNAL_LABELS = {"Watch": "Leaning up", "Hold": "Unclear", "Avoid": "Leaning down"}
 
 
 # ── Formatting helpers ───────────────────────────────────────────────────────
@@ -80,7 +86,7 @@ def _fmt_sentiment_table(sentiment_rows: list[dict]) -> str:
 
 
 @retry(
-    retry=retry_if_exception_type(Exception),
+    retry=retry_if_exception(should_retry),
     wait=wait_exponential(multiplier=1, min=2, max=20),
     stop=stop_after_attempt(3),
     reraise=True,
@@ -136,11 +142,11 @@ def stream_chat_response(
         forecast_direction = "Unavailable"
 
     if prediction and not prediction.get("error"):
-        signal      = prediction.get("signal", "Hold")
+        signal      = SIGNAL_LABELS.get(prediction.get("signal"), "Unclear")
         prob_pct    = round(prediction.get("prob_up", 0.5) * 100, 1)
         horizon_days = prediction.get("horizon_days", 5)
     else:
-        signal, prob_pct, horizon_days = "Hold", 50.0, 5
+        signal, prob_pct, horizon_days = "Unclear", 50.0, 5
 
     prompt = _CHAT_PROMPT.format(
         ticker=ticker,
@@ -198,13 +204,13 @@ def generate_analysis(
 
     # Prediction section
     if prediction and not prediction.get("error"):
-        signal = prediction.get("signal", "Hold")
+        signal = SIGNAL_LABELS.get(prediction.get("signal"), "Unclear")
         prob_pct = round(prediction.get("prob_up", 0.5) * 100, 1)
         horizon_days = prediction.get("horizon_days", 5)
         fi = prediction.get("feature_importance", [])
         top_feature = fi[0]["name"] if fi else "Unknown"
     else:
-        signal = "Hold"
+        signal = "Unclear"
         prob_pct = 50.0
         horizon_days = 5
         top_feature = "Insufficient data"

@@ -1,0 +1,193 @@
+"""The scheduler, market data fetch, API and Docker images."""
+
+import re
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+from google.genai import errors
+
+import fetch_market_data as fmd
+import gemini_errors
+import main
+import scheduler
+import sentiment_engine
+from conftest import add_article, add_prices, run_sql
+
+ROOT = Path(__file__).parent.parent
+NY = ZoneInfo("America/New_York")
+
+
+def api_error(code):
+    cls = errors.ClientError if code < 500 else errors.ServerError
+    return cls(code, {"error": {"code": code, "message": "x", "status": "X"}})
+
+
+@pytest.fixture
+def api(db, monkeypatch):
+    main._analysis_cache.clear()
+    monkeypatch.setattr(main, "init_pool", lambda **kw: None)
+    monkeypatch.setattr(main, "close_pool", lambda: None)
+    monkeypatch.setattr(main, "upsert_price_history", lambda *a: None)
+    monkeypatch.setattr(main, "make_client", lambda: None)
+    with TestClient(main.app) as c:
+        yield c
+
+
+# ── Gemini failures ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize("code,retry,account", [
+    (402, False, True), (401, False, True), (403, False, True), (400, False, False),
+    (429, True, False), (503, True, False),
+])
+def test_which_gemini_errors_are_worth_retrying(code, retry, account):
+    assert gemini_errors.should_retry(api_error(code)) is retry
+    assert gemini_errors.is_account_problem(api_error(code)) is account
+
+
+def test_no_credit_stops_scoring_after_one_call(db):
+    for i in range(3):
+        add_article(["NVDA", "NVDA", "AAPL"][i], "2026-12-24", 5, f"u{i}")
+    run_sql("DELETE FROM sentiment_results")
+    run_sql("UPDATE rss_articles SET scored = FALSE")
+    calls = []
+
+    def fail(**kw):
+        calls.append(1)
+        raise api_error(402)
+
+    scheduler._score_all(SimpleNamespace(models=SimpleNamespace(generate_content=fail)))
+    assert len(calls) == 1
+    assert run_sql("SELECT COUNT(*) FROM rss_articles WHERE NOT scored") == [(3,)]
+
+
+def test_daily_run_finishes_without_ai(db, monkeypatch):
+    """No credit must not cost us prices, signals or results."""
+    monkeypatch.setattr(scheduler, "TRACKED_SYMBOLS", ["SPY", "BAD"])
+    monkeypatch.setattr(scheduler, "fetch_for_ticker", lambda *a: 0)
+    monkeypatch.setattr(scheduler, "upsert_ticker", lambda *a: None)
+    monkeypatch.setattr(scheduler, "make_client", lambda: (_ for _ in ()).throw(RuntimeError("no key")))
+
+    def prices(conn, symbol):
+        if symbol == "BAD":
+            raise ValueError("yahoo down")
+    monkeypatch.setattr(scheduler, "upsert_price_history", prices)
+    add_prices("SPY", [100 + (i * 7) % 11 for i in range(120)])
+
+    scheduler.daily_run()
+    logged = run_sql("SELECT ticker, as_of_date::text, model_version FROM prediction_log")
+    assert logged == [("SPY", "2026-12-24", "v2")]
+
+
+# ── Market data ───────────────────────────────────────────────
+
+
+def fake_yahoo(monkeypatch, index, closes, info=None):
+    columns = {c: closes for c in ("Open", "High", "Low", "Close")} | {"Volume": [1] * len(closes)}
+    hist = pd.DataFrame(columns, index=index)
+    seen = {}
+
+    def history(**kw):
+        seen.update(kw)
+        return hist
+    monkeypatch.setattr(fmd.yf, "Ticker", lambda s: SimpleNamespace(history=history, info=info, financials=None))
+    return seen
+
+
+@pytest.mark.parametrize("clock,stored", [((11, 0), 1), ((16, 30), 2)])
+def test_todays_price_is_only_stored_after_the_close(db, monkeypatch, clock, stored):
+    now = datetime(2026, 12, 24, *clock, tzinfo=NY)
+    monkeypatch.setattr(fmd, "datetime", SimpleNamespace(now=lambda tz: now))
+    seen = fake_yahoo(monkeypatch, pd.DatetimeIndex(["2026-12-23", "2026-12-24"], tz=NY), [100.0, 101.0])
+    import database
+    with database.get_conn() as conn:
+        fmd.upsert_price_history(conn, "SPY")
+    assert run_sql("SELECT COUNT(*) FROM price_history") == [(stored,)]
+    assert (pd.Timestamp(seen["end"]) - pd.Timestamp(seen["start"])).days >= 366
+
+
+def test_empty_yahoo_profile_keeps_last_good_values(db, monkeypatch):
+    run_sql("INSERT INTO tickers (symbol, pe_ratio) VALUES ('SPY', 22)")
+    fake_yahoo(monkeypatch, pd.DatetimeIndex([], tz=NY), [], info={})
+    import database
+    with pytest.raises(ValueError), database.get_conn() as conn:
+        fmd.upsert_ticker(conn, "SPY")
+    assert run_sql("SELECT pe_ratio::int FROM tickers") == [(22,)]
+
+
+# ── API ───────────────────────────────────────────────────────
+
+
+def test_performance_ignores_the_old_frozen_values(api):
+    run_sql("INSERT INTO tickers (symbol, perf_1m, perf_3m, perf_6m, perf_12m) VALUES ('NVDA', .1414, .2, .2, .2)")
+    add_prices("NVDA", [100.0] * 30 + [90.0])
+    body = api.get("/api/performance/nvda").json()
+    assert body["perf_1m"] == pytest.approx(-0.10)
+    assert body["perf_12m"] is None
+    assert api.get("/api/performance/NOPE").status_code == 404
+
+
+@pytest.mark.parametrize("exc,status", [(api_error(402), 503), (ValueError("not json"), 502)])
+def test_ai_failure_is_reported_without_leaking_details(api, monkeypatch, exc, status):
+    add_prices("SPY", [100.0] * 5)
+
+    def fail(**kw):
+        raise exc
+    monkeypatch.setattr(main, "generate_analysis", fail)
+    r = api.get("/api/analysis/SPY")
+    assert r.status_code == status
+    assert "AI service" in r.json()["detail"] and "402" not in r.text and "json" not in r.json()["detail"]
+
+
+def test_status_sentiment_and_accuracy_shapes(api):
+    assert api.get("/api/status").json() == {"prices_as_of": None, "sentiment_scored_at": None}
+    add_prices("SPY", [100.0])
+    add_article("SPY", "2026-12-24", 8, "u1")
+    with main.get_conn() as conn:
+        main.rollup_daily_sentiment(conn)
+    assert api.get("/api/status").json()["prices_as_of"] == "2026-12-24"
+    assert api.get("/api/sentiment/SPY").json()["daily"] == [{"date": "2026-12-24", "score": 8.0}]
+    acc = api.get("/api/prediction-accuracy/SPY").json()
+    assert acc["total"] == 0 and acc["previous"]["model_version"] == "v1"
+
+
+def test_viewing_a_signal_does_not_write_to_the_log(api):
+    add_prices("SPY", [100 + (i * 7) % 11 for i in range(120)])
+    assert api.get("/api/prediction/SPY").json()["as_of"] == "2026-12-24"
+    assert run_sql("SELECT COUNT(*) FROM prediction_log") == [(0,)]
+
+
+# ── Docker images ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("dockerfile,entry", [("Dockerfile.backend", "main"), ("Dockerfile.scheduler", "scheduler")])
+def test_every_local_import_is_copied_into_the_image(dockerfile, entry):
+    """A missing analytics.py kept the scheduler down for a week in May."""
+    text = (ROOT / dockerfile).read_text()
+    copied = set(re.findall(r"\b(\w+)\.py\b", " ".join(re.findall(r"^COPY (.*)$", text, re.M))))
+    needed, todo = set(), [entry]
+    while todo:
+        mod = todo.pop()
+        if mod in needed:
+            continue
+        needed.add(mod)
+        src = (ROOT / f"{mod}.py").read_text()
+        todo += [m for m in re.findall(r"^\s*(?:from|import) (\w+)", src, re.M) if (ROOT / f"{m}.py").exists()]
+    assert needed <= copied, f"{dockerfile} is missing {needed - copied}"
+    assert "COPY migrations ./migrations" in text
+
+
+def test_sentiment_engine_still_scores(db):
+    add_article("SPY", "2026-12-24", 5, "u1")
+    run_sql("DELETE FROM sentiment_results")
+    run_sql("UPDATE rss_articles SET scored = FALSE")
+    client = SimpleNamespace(models=SimpleNamespace(
+        generate_content=lambda **kw: SimpleNamespace(text='{"score": 8, "summary": "good"}')))
+    import database
+    with database.get_conn() as conn:
+        assert sentiment_engine.score_unscored(conn, client, ticker="SPY") == 1

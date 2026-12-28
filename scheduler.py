@@ -1,23 +1,31 @@
 """
 scheduler.py
 Runs once at startup then daily at 02:00 UTC:
-  - Fetch news for all tracked tickers (10-day window)
+  - Refresh prices, fundamentals and news for all tracked tickers
   - Score any unscored articles with Gemini
-  - Prune articles and scores older than 30 days
+  - Save each day's average mood permanently
+  - Log today's signals and judge the ones that are due
+  - Prune articles older than 30 days
 """
 
 import time
 import logging
 import schedule
-from datetime import date, timedelta
 
-import psycopg2.extras
-
-from database import close_pool, get_conn, init_pool
+from analytics import binary_prediction
+from daily_data import (
+    fetch_daily_sentiment,
+    fetch_price_rows,
+    log_prediction,
+    prune_articles,
+    resolve_outcomes,
+    rollup_daily_sentiment,
+)
+from database import close_pool, get_conn, init_pool, run_migrations
 from fetch_market_data import upsert_price_history, upsert_ticker
 from fetch_news import fetch_for_ticker
+from gemini_errors import is_account_problem
 from sentiment_engine import make_client, score_unscored
-from analytics import binary_prediction
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -31,227 +39,65 @@ TRACKED_SYMBOLS = [
 ]
 
 
-def _seed_tickers():
-    """Ensure all tracked symbols exist in the tickers table."""
-    for symbol in TRACKED_SYMBOLS:
-        with get_conn() as conn:
-            try:
-                upsert_ticker(conn, symbol)
-                log.info("seeded ticker %s", symbol)
-            except Exception as exc:
-                log.error("seed failed for %s: %s", symbol, exc)
-
-
-def resolve_prediction_outcomes():
-    """
-    For each pending prediction whose outcome_date has passed,
-    look up actual prices and mark correct/incorrect.
-    Hold signals are skipped (no directional bet).
-    """
-    today = date.today()
-
-    with get_conn() as conn:
-        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(
-                """
-                SELECT id, ticker, signal_date, signal, outcome_date
-                FROM prediction_log
-                WHERE outcome IS NULL
-                  AND outcome_date <= %s
-                """,
-                (today,),
-            )
-            pending = [dict(r) for r in cur.fetchall()]
-
-    log.info("resolving %d pending prediction(s)", len(pending))
-
-    for row in pending:
-        ticker = row["ticker"]
-        row_id = row["id"]
-        signal = row["signal"]
-        try:
-            with get_conn() as conn:
-                with conn.cursor() as cur:
-                    # Closest price on or before signal_date
-                    cur.execute(
-                        """
-                        SELECT close FROM price_history
-                        WHERE ticker = %s AND date <= %s
-                        ORDER BY date DESC LIMIT 1
-                        """,
-                        (ticker, row["signal_date"]),
-                    )
-                    r0 = cur.fetchone()
-
-                    # Closest price on or before outcome_date
-                    cur.execute(
-                        """
-                        SELECT close FROM price_history
-                        WHERE ticker = %s AND date <= %s
-                        ORDER BY date DESC LIMIT 1
-                        """,
-                        (ticker, row["outcome_date"]),
-                    )
-                    r1 = cur.fetchone()
-
-                if r0 is None or r1 is None:
-                    log.warning("missing prices for prediction %d (%s)", row_id, ticker)
-                    continue
-
-                p0, p1 = float(r0[0]), float(r1[0])
-                went_up = 1 if p1 > p0 else 0
-
-                if signal == "Watch":
-                    correct = went_up == 1
-                elif signal == "Avoid":
-                    correct = went_up == 0
-                else:
-                    correct = None  # Hold — no directional bet
-
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "UPDATE prediction_log SET outcome=%s, correct=%s WHERE id=%s",
-                        (went_up, correct, row_id),
-                    )
-                conn.commit()
-                log.info(
-                    "resolved %d: %s %s → price %s (correct=%s)",
-                    row_id, ticker, signal, "up" if went_up else "down", correct,
-                )
-        except Exception as exc:
-            log.error("failed to resolve prediction %d: %s", row_id, exc)
-
-
-def _fetch_price_rows(conn, symbol: str) -> list:
-    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        cur.execute(
-            "SELECT date, open, high, low, close, volume "
-            "FROM price_history WHERE ticker = %s ORDER BY date ASC",
-            (symbol,),
-        )
-        return cur.fetchall()
-
-
-def _fetch_sentiment_rows(conn, symbol: str) -> list:
-    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        cur.execute(
-            """
-            SELECT sr.score, ra.published_at
-            FROM sentiment_results sr
-            JOIN rss_articles ra ON ra.id = sr.article_id
-            WHERE sr.ticker = %s
-              AND ra.published_at >= NOW() - INTERVAL '30 days'
-            ORDER BY ra.published_at ASC
-            """,
-            (symbol,),
-        )
-        return [dict(r) for r in cur.fetchall()]
-
-
-def _add_trading_days(start: date, n: int) -> date:
-    """Return the date that is `n` trading days (Mon-Fri) after `start`."""
-    d = start
-    added = 0
-    while added < n:
-        d += timedelta(days=1)
-        if d.weekday() < 5:
-            added += 1
-    return d
-
-
-def _log_prediction(symbol: str, result: dict) -> None:
-    """Insert today's prediction into prediction_log (once per ticker per day)."""
-    if result.get("error"):
-        return
-    signal = result.get("signal")
-    prob_up = result.get("prob_up")
-    horizon = result.get("horizon_days", 5)
-    if not signal or prob_up is None:
-        return
-    today = date.today()
-    outcome_date = _add_trading_days(today, horizon)
+def _step(name: str, symbol: str, fn):
+    """Run one step for one ticker so a failure never stops the others."""
     try:
         with get_conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO prediction_log
-                        (ticker, signal_date, signal, prob_up, horizon_days, outcome_date)
-                    VALUES (%s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (ticker, signal_date) DO NOTHING
-                    """,
-                    (symbol, today, signal, prob_up, horizon, outcome_date),
-                )
-            conn.commit()
+            return fn(conn)
     except Exception as exc:
-        log.warning("prediction log insert failed for %s: %s", symbol, exc)
+        log.error("%s failed for %s: %s", name, symbol, exc)
+        return None
+
+
+def _score_all(client) -> None:
+    for symbol in TRACKED_SYMBOLS:
+        try:
+            with get_conn() as conn:
+                scored = score_unscored(conn, client, batch_size=100, ticker=symbol)
+            log.info("scored %d articles for %s", scored, symbol)
+        except Exception as exc:
+            if is_account_problem(exc):
+                log.error("Gemini account problem, scoring stopped for this run "
+                          "(check credit and API key): %s", exc)
+                return
+            log.error("scoring failed for %s: %s", symbol, exc)
+
+
+def _predict(conn, symbol: str) -> None:
+    result = binary_prediction(fetch_price_rows(conn, symbol), fetch_daily_sentiment(conn, symbol))
+    if result.get("error"):
+        log.warning("no signal for %s: %s", symbol, result["error"])
+    elif log_prediction(conn, symbol, result):
+        log.info("logged signal for %s: %s (p_up=%.2f, as of %s)",
+                 symbol, result["signal"], result["prob_up"], result["as_of"])
 
 
 def daily_run():
     log.info("=== daily run started ===")
-    client = make_client()
 
+    # 1. Market data first: everything below depends on fresh prices
     for symbol in TRACKED_SYMBOLS:
-        # 1. Refresh price history
-        with get_conn() as conn:
-            try:
-                upsert_price_history(conn, symbol)
-                log.info("refreshed price history for %s", symbol)
-            except Exception as exc:
-                log.error("price refresh failed for %s: %s", symbol, exc)
+        _step("price refresh", symbol, lambda conn: upsert_price_history(conn, symbol))
+        _step("fundamentals refresh", symbol, lambda conn: upsert_ticker(conn, symbol))
+        _step("news fetch", symbol, lambda conn: fetch_for_ticker(conn, symbol))
 
-        # 2. Fetch latest news
-        with get_conn() as conn:
-            try:
-                n = fetch_for_ticker(conn, symbol)
-                log.info("fetched %d articles for %s", n, symbol)
-            except Exception as exc:
-                log.error("fetch failed for %s: %s", symbol, exc)
-
-        # 2. Score unscored articles
-        with get_conn() as conn:
-            try:
-                scored = score_unscored(conn, client, batch_size=100, ticker=symbol)
-                log.info("scored %d articles for %s", scored, symbol)
-            except Exception as exc:
-                log.error("scoring failed for %s: %s", symbol, exc)
-
-    # 3. Log today's ML prediction for every ticker
-    for symbol in TRACKED_SYMBOLS:
-        try:
-            with get_conn() as conn:
-                price_rows = _fetch_price_rows(conn, symbol)
-                sent_rows = _fetch_sentiment_rows(conn, symbol)
-            if len(price_rows) >= 20:
-                result = binary_prediction(price_rows, sent_rows)
-                _log_prediction(symbol, result)
-                log.info("logged prediction for %s: %s (p_up=%.2f)",
-                         symbol, result.get("signal"), result.get("prob_up", 0))
-        except Exception as exc:
-            log.error("prediction logging failed for %s: %s", symbol, exc)
-
-    # 4. Prune data older than 30 days
+    # 2. Score new headlines, then save each day's average before anything is pruned
+    try:
+        _score_all(make_client())
+    except Exception as exc:
+        log.error("scoring unavailable: %s", exc)
     with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                DELETE FROM sentiment_results
-                WHERE article_id IN (
-                    SELECT id FROM rss_articles
-                    WHERE published_at < NOW() - INTERVAL '30 days'
-                )
-            """)
-            deleted_sr = cur.rowcount
-            cur.execute("""
-                DELETE FROM rss_articles
-                WHERE published_at < NOW() - INTERVAL '30 days'
-            """)
-            deleted_ra = cur.rowcount
-        conn.commit()
-        log.info("pruned %d sentiment results and %d articles older than 30 days",
-                 deleted_sr, deleted_ra)
+        log.info("saved %d daily mood scores", rollup_daily_sentiment(conn))
 
-    # 5. Resolve pending prediction outcomes
-    resolve_prediction_outcomes()
+    # 3. Log today's signals, then judge the ones that are due
+    for symbol in TRACKED_SYMBOLS:
+        _step("signal", symbol, lambda conn: _predict(conn, symbol))
+    with get_conn() as conn:
+        log.info("resolved %d signal result(s)", resolve_outcomes(conn))
+
+    # 4. Prune old articles (daily averages are kept)
+    with get_conn() as conn:
+        log.info("pruned %d scores and %d articles older than 30 days", *prune_articles(conn))
 
     log.info("=== daily run complete ===")
 
@@ -259,7 +105,9 @@ def daily_run():
 if __name__ == "__main__":
     init_pool(minconn=1, maxconn=5)
     try:
-        _seed_tickers()
+        log.info("migrations applied: %s", run_migrations() or "none")
+        with get_conn() as conn:
+            log.info("resolved %d signal result(s)", resolve_outcomes(conn))
         daily_run()
         schedule.every().day.at("02:00").do(daily_run)
         log.info("scheduler armed — next run at 02:00 UTC daily")

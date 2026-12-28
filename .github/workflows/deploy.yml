@@ -46,7 +46,39 @@ jobs:
           flake8 \
             --max-line-length=120 \
             --extend-ignore=E203,W503 \
-            database.py main.py fetch_market_data.py fetch_news.py sentiment_engine.py scheduler.py
+            database.py daily_data.py gemini_errors.py main.py fetch_market_data.py fetch_news.py \
+            sentiment_engine.py scheduler.py tests
+
+  # ── Test Python ─────────────────────────────────────────────
+  test-python:
+    name: Test Python
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install deps
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Run tests
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/test
+        run: python -m pytest -q
 
   # ── Lint JavaScript ─────────────────────────────────────────
   lint-js:
@@ -74,7 +106,7 @@ jobs:
   deploy:
     name: Deploy to server
     runs-on: ubuntu-latest
-    needs: [lint-python, lint-js]
+    needs: [lint-python, test-python, lint-js]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
 
     steps:
