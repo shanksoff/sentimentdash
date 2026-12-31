@@ -10,6 +10,7 @@ import logging
 from datetime import date, datetime, time, timedelta
 
 import math
+from zoneinfo import ZoneInfo
 
 import yfinance as yf
 import psycopg2
@@ -22,6 +23,19 @@ log = logging.getLogger(__name__)
 
 PRICE_LOOKBACK_DAYS = 400        # a full year of returns, plus indicator warm-up
 SESSION_FINAL = time(16, 15)     # exchange time after which today's close is final
+EXCHANGE_TZ = ZoneInfo("America/New_York")
+
+
+def last_finished_session(now: datetime | None = None) -> date:
+    """
+    The most recent weekday whose close is final. Market holidays are not known
+    here, so on those the caller waits for a price that never comes.
+    """
+    now = (now or datetime.now(EXCHANGE_TZ)).astimezone(EXCHANGE_TZ)
+    day = now.date() if now.time() >= SESSION_FINAL else now.date() - timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return day
 
 
 def get_db_conn():
@@ -159,7 +173,8 @@ def upsert_price_history(conn, symbol: str):
     ticker = yf.Ticker(symbol)
     end = date.today() + timedelta(days=1)  # yfinance end is exclusive
     start = end - timedelta(days=PRICE_LOOKBACK_DAYS)
-    hist = ticker.history(start=start.isoformat(), end=end.isoformat(), interval="1d")
+    hist = ticker.history(start=start.isoformat(), end=end.isoformat(), interval="1d",
+                          keepna=True)  # keep blank days so they can be logged below
 
     if hist.empty:
         log.warning("no price history for %s", symbol)
@@ -168,7 +183,8 @@ def upsert_price_history(conn, symbol: str):
     rows = []
     now = datetime.now(hist.index.tz)
     for ts, row in hist.iterrows():
-        if math.isnan(row["Close"]):
+        if math.isnan(row["Close"]) or row["Close"] <= 0:
+            log.warning("Yahoo has a blank price for %s on %s", symbol, ts.date())
             continue
         if ts.date() == now.date() and now.time() < SESSION_FINAL:
             continue  # market still open: not a real close yet
