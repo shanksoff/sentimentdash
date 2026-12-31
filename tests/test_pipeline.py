@@ -1,7 +1,7 @@
 """The scheduler, market data fetch, API and Docker images."""
 
 import re
-from datetime import datetime
+from datetime import date, datetime, time
 from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -66,18 +66,98 @@ def test_no_credit_stops_scoring_after_one_call(db):
     assert run_sql("SELECT COUNT(*) FROM rss_articles WHERE NOT scored") == [(3,)]
 
 
-def test_daily_run_finishes_without_ai(db, monkeypatch):
-    """No credit must not cost us prices, signals or results."""
-    monkeypatch.setattr(scheduler, "TRACKED_SYMBOLS", ["SPY", "BAD"])
+@pytest.fixture
+def night(db, monkeypatch):
+    """02:05 UTC after the 24 December session, with SPY and MU tracked and no retry queued."""
+    monkeypatch.setattr(scheduler, "TRACKED_SYMBOLS", ["SPY", "MU"])
+    monkeypatch.setattr(scheduler, "last_finished_session", lambda: date(2026, 12, 24))
+    monkeypatch.setattr(scheduler, "_utc_time", lambda: time(2, 5))
     monkeypatch.setattr(scheduler, "fetch_for_ticker", lambda *a: 0)
     monkeypatch.setattr(scheduler, "upsert_ticker", lambda *a: None)
+    monkeypatch.setattr(scheduler, "upsert_price_history", lambda *a: None)
     monkeypatch.setattr(scheduler, "make_client", lambda: (_ for _ in ()).throw(RuntimeError("no key")))
+    scheduler.schedule.clear()
+    yield monkeypatch
+    scheduler.schedule.clear()
+
+
+WAVY = [100 + (i * 7) % 11 for i in range(120)]
+
+
+def signals():
+    return run_sql("SELECT ticker, as_of_date::text FROM prediction_log ORDER BY 1, 2")
+
+
+def run_retry():
+    job, = scheduler.schedule.get_jobs("late-prices")
+    assert job.interval == 30 and job.unit == "minutes"
+    job.run()
+
+
+def test_a_late_price_delays_only_that_stock(night):
+    add_prices("SPY", WAVY)
+    add_prices("MU", WAVY, end=date(2026, 12, 23))
+    scheduler.daily_run()
+    assert signals() == [("SPY", "2026-12-24")]
+
+    run_retry()   # still not there: keep waiting, with a single retry queued
+    assert signals() == [("SPY", "2026-12-24")]
+
+    refreshed = []
+
+    def arrives(conn, symbol):
+        refreshed.append(symbol)
+        run_sql("INSERT INTO price_history (ticker, date, close) VALUES ('MU', '2026-12-24', 105)")
+    night.setattr(scheduler, "upsert_price_history", arrives)
+    run_retry()
+    assert refreshed == ["MU"]
+    assert signals() == [("MU", "2026-12-24"), ("SPY", "2026-12-24")]
+    assert scheduler.schedule.get_jobs("late-prices") == []
+
+
+def test_waiting_ends_before_the_market_opens(night):
+    """If the price never comes, the signal uses the last close and is dated by it."""
+    add_prices("SPY", WAVY)
+    add_prices("MU", WAVY, end=date(2026, 12, 23))
+    scheduler.daily_run()
+    night.setattr(scheduler, "_utc_time", lambda: time(13, 0))
+    run_retry()
+    assert signals() == [("MU", "2026-12-23"), ("SPY", "2026-12-24")]
+    assert scheduler.schedule.get_jobs("late-prices") == []
+
+
+def test_a_market_holiday_adds_no_signal(night):
+    add_prices("SPY", WAVY)
+    night.setattr(scheduler, "TRACKED_SYMBOLS", ["SPY"])
+    scheduler.daily_run()
+    run_sql("UPDATE prediction_log SET signal_date = '2026-12-25'")
+    night.setattr(scheduler, "last_finished_session", lambda: date(2026, 12, 25))
+    scheduler.daily_run()
+    night.setattr(scheduler, "_utc_time", lambda: time(13, 0))
+    run_retry()
+    assert signals() == [("SPY", "2026-12-24")]
+
+
+@pytest.mark.parametrize("now,expected", [
+    ("2026-12-30T02:00+00:00", "2026-12-29"),   # 21:00 in New York on the 29th
+    ("2026-12-29T21:10+00:00", "2026-12-28"),   # 16:10, close not final yet
+    ("2026-12-29T21:20+00:00", "2026-12-29"),
+    ("2026-12-27T02:00+00:00", "2026-12-25"),   # Saturday evening: Friday, even on a holiday
+    ("2026-07-07T02:00+00:00", "2026-07-06"),   # summer time
+])
+def test_last_finished_session(now, expected):
+    assert fmd.last_finished_session(datetime.fromisoformat(now)).isoformat() == expected
+
+
+def test_daily_run_finishes_without_ai(night, monkeypatch):
+    """No credit must not cost us prices, signals or results."""
+    monkeypatch.setattr(scheduler, "TRACKED_SYMBOLS", ["SPY", "BAD"])
 
     def prices(conn, symbol):
         if symbol == "BAD":
             raise ValueError("yahoo down")
     monkeypatch.setattr(scheduler, "upsert_price_history", prices)
-    add_prices("SPY", [100 + (i * 7) % 11 for i in range(120)])
+    add_prices("SPY", WAVY)
 
     scheduler.daily_run()
     logged = run_sql("SELECT ticker, as_of_date::text, model_version FROM prediction_log")
@@ -109,6 +189,17 @@ def test_todays_price_is_only_stored_after_the_close(db, monkeypatch, clock, sto
         fmd.upsert_price_history(conn, "SPY")
     assert run_sql("SELECT COUNT(*) FROM price_history") == [(stored,)]
     assert (pd.Timestamp(seen["end"]) - pd.Timestamp(seen["start"])).days >= 366
+
+
+@pytest.mark.parametrize("blank", [float("nan"), 0.0])
+def test_a_blank_price_is_logged_and_never_stored(db, monkeypatch, caplog, blank):
+    seen = fake_yahoo(monkeypatch, pd.DatetimeIndex(["2026-12-23", "2026-12-24"], tz=NY), [100.0, blank])
+    import database
+    with database.get_conn() as conn:
+        fmd.upsert_price_history(conn, "SPY")
+    assert seen["keepna"] is True
+    assert run_sql("SELECT date::text FROM price_history") == [("2026-12-23",)]
+    assert "blank price for SPY on 2026-12-24" in caplog.text
 
 
 def test_empty_yahoo_profile_keeps_last_good_values(db, monkeypatch):
