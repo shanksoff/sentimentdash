@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { lines, moodGaps } from '../charts/helpers'
 import { askAi } from './chat'
 import { bigUsd, signedPct, usd } from './format'
 import { change, moodWord, summarise, weekMood } from './mood'
@@ -82,5 +83,17 @@ describe('AI answers', () => {
   it('treats the server’s error text as a failure, not an answer', async () => {
     stream(['data: {"text":"[Error generating response]"}\n\n'])
     await expect(askAi('SPY', 'q', () => {})).rejects.toThrow()
+  })
+})
+
+describe('gaps in mood history', () => {
+  it('breaks a line where values are missing', () => {
+    expect(lines([null, 1, 2, null, 3], i => i, v => v)).toEqual(['1.0,1.0 2.0,2.0', '4.0,3.0'])
+  })
+  it('finds stretches longer than a week, and ignores a quiet weekend', () => {
+    const on = (...dates) => dates.map(date => ({ date }))
+    expect(moodGaps(on('2026-08-04', '2026-08-05', '2026-09-10', '2026-09-13'))).toEqual([['2026-08-05', '2026-09-10']])
+    expect(moodGaps(on('2026-10-28', '2026-11-04'))).toEqual([]) // seven days across a clock change
+    expect(moodGaps([])).toEqual([])
   })
 })

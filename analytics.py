@@ -172,7 +172,8 @@ HORIZON = 5   # trading days ahead to predict
 
 # Bump whenever the signal's inputs or rules change, so results never mix.
 # v2: uses the latest close (v1 used one 5 sessions old) and symmetric cut-offs
-MODEL_VERSION = "v2"
+# v3: learns from 57 more days of mood, recovered from backups
+MODEL_VERSION = "v3"
 WATCH_MIN = 0.60
 AVOID_MAX = 0.40
 
@@ -486,7 +487,8 @@ def rolling_correlation(
     Returns
     -------
     dict with key "points" — list of { date, corr_14d, corr_30d }
-    None values indicate not enough data in that window yet.
+    None values indicate not enough mood data in that window. Days inside a long
+    gap are kept as None, so a chart can break its line there.
     """
     prices = sorted(price_rows, key=lambda r: str(r["date"]))
     if len(prices) < 2:
@@ -515,20 +517,15 @@ def rolling_correlation(
             r_clean = w_returns[mask]
             s_clean = w_sent[mask]
 
-            if len(r_clean) < 5:
-                continue
+            if len(r_clean) < w / 2:
+                continue  # mostly missing mood: not really a link over this window
 
             corr = float(np.corrcoef(s_clean, r_clean)[0, 1])
             corr_series[w][i] = round(corr, 4) if not np.isnan(corr) else None
 
-    # Zip into point list (only emit rows where at least one window has data)
-    points = []
-    for i, d in enumerate(dates):
-        row = {f"corr_{w}d": corr_series[w][i] for w in windows}
-        if any(v is not None for v in row.values()):
-            points.append({"date": d, **row})
-
-    return {"points": points}
+    rows = [{"date": d, **{f"corr_{w}d": corr_series[w][i] for w in windows}} for i, d in enumerate(dates)]
+    filled = [i for i, r in enumerate(rows) if any(r[f"corr_{w}d"] is not None for w in windows)]
+    return {"points": rows[filled[0]:filled[-1] + 1] if filled else []}
 
 
 # ── Trailing performance ──────────────────────────────────────────────────────

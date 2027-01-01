@@ -1,7 +1,7 @@
 import { useId, useState } from 'react'
 import { axisUsd, round1, shortDate, toDate, usd } from '../lib/format'
 import { moodColor, moodWord } from '../lib/mood'
-import { useWidth } from './helpers'
+import { moodGaps, useWidth } from './helpers'
 import Numbers from './Numbers'
 
 const H = 350
@@ -73,6 +73,15 @@ export default function PriceMoodChart({ prices, daily, name, selected, onSelect
             return <rect key={m.date} x={x(m.date) - bar / 2} y={MOOD_BASE - h} width={bar} height={h} rx={Math.min(5, bar / 2)}
               fill={moodColor(m.score)} opacity={selected && m.date !== selected ? 0.35 : 1} />
           })}
+          {moodGaps(moods).map(([from, to]) => {
+            const [a, b] = [x(from) + bar, x(to) - bar]
+            return (
+              <g key={from}>
+                <line x1={a} x2={b} y1={MOOD_BASE - 1} y2={MOOD_BASE - 1} stroke="var(--muted)" strokeDasharray="2 4" />
+                {b - a > 100 && <text x={(a + b) / 2} y={MOOD_BASE - 22} textAnchor="middle">No mood data</text>}
+              </g>
+            )
+          })}
           {moods.length > 0 && x(moods[0].date) > 190 &&
             <text x={x(moods[0].date) - bar - 8} y={MOOD_BASE - 22} textAnchor="end">Mood history starts here</text>}
           {shown && <>
@@ -92,7 +101,7 @@ export default function PriceMoodChart({ prices, daily, name, selected, onSelect
           </p>
         ) : <p className="small muted" role="status">
           {chosen ? `${shortDate(chosen.date)}: ${moodWord(chosen.score)} news, mood ${round1(chosen.score).toFixed(1)} from ${chosen.count} headline${chosen.count === 1 ? '' : 's'}`
-            : moods.length ? 'Bars show daily news mood. Select one to see that day’s headlines.' : 'No scored news in this period.'}
+            : moods.length ? 'Bars show daily news mood. Select one to see that day’s headlines.' + (moodGaps(moods).length ? ' Dotted stretches have no mood data.' : '') : 'No scored news in this period.'}
         </p>}
         {moods.length > 0 && (
           <div className="row">

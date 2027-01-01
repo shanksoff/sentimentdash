@@ -49,7 +49,9 @@ def raw_db(pg_url, monkeypatch):
 
 @pytest.fixture
 def db(raw_db):
+    """Migrated, but without the recovered mood history, so each test adds its own."""
     database.run_migrations()
+    run_sql("DELETE FROM daily_sentiment")
 
 
 def sessions(n: int, end: date = date(2026, 12, 24)) -> list[date]:

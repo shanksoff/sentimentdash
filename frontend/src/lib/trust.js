@@ -16,6 +16,6 @@ export function trustAnswer(acc) {
     : 'Too early to say. This version is new, and its first results arrive after 5 trading days.'
   const old = acc.previous
   if (!old?.total) return start
-  return `${start} The version before it got ${old.correct} of ${old.total} calls right on this stock (${pct(old.accuracy)}), ` +
+  return `${start} The first version got ${old.correct} of ${old.total} calls right on this stock (${pct(old.accuracy)}), ` +
     `when always guessing the more common direction scored ${pct(old.baseline_accuracy)}.`
 }

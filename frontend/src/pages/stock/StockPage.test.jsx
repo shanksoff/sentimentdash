@@ -100,3 +100,19 @@ it('finds a stock by part of its name', async () => {
   fireEvent.submit(box.form)
   await waitFor(() => expect(location.pathname).toBe('/stock/BRK-B'))
 })
+
+it('explains gaps in the mood history, only when there are some', async () => {
+  const key = '/api/sentiment/NVDA'
+  const original = API[key]
+  open('/stock/NVDA')
+  await screen.findByText(/^Bars show daily news mood/)
+  expect(screen.queryByText(/Dotted stretches/)).toBeNull()
+  cleanup()
+  API[key] = { articles: [], daily: [{ date: '2026-11-02', score: 6, count: 9 }, ...original.daily] }
+  try {
+    open('/stock/NVDA')
+    await screen.findByText(/Dotted stretches have no mood data/)
+  } finally {
+    API[key] = original
+  }
+})

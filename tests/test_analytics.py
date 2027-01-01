@@ -113,3 +113,16 @@ def test_link_says_nothing_from_too_little_data():
     assert analytics.mood_price_link([]) == {"same_day": None, "next_day": None, "from": None, "to": None}
     flat = [{**r, "mood": 5.0} for r in link_rows()]
     assert analytics.mood_price_link(flat)["same_day"] is None
+
+
+def test_rolling_link_keeps_a_gap_where_mood_is_missing():
+    rows = prices(wavy())
+    mood = [{"published_at": str(r["date"]), "score": 5 + i % 3} for i, r in enumerate(rows) if i < 30 or i >= 80]
+    points = analytics.rolling_correlation(rows, mood)["points"]
+    assert [p["date"] for p in points] == [str(r["date"])[:10] for r in rows][-len(points):]   # no day dropped
+    blank = [p for p in points if p["corr_14d"] is None and p["corr_30d"] is None]
+    assert blank and points[0] not in blank and points[-1] not in blank
+    value = {p["date"]: p["corr_14d"] for p in points}
+    days = [str(r["date"])[:10] for r in rows]
+    assert value[days[36]] is not None and value[days[37]] is None   # 7 of 14 days is enough, 6 is not
+    assert analytics.rolling_correlation(rows, [])["points"] == []

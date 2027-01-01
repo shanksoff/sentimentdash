@@ -59,3 +59,10 @@ it('explains the process, the limits and who built it', async () => {
   screen.getByText('Nothing here is financial advice.')
   expect(screen.getByRole('link', { name: 'Code on GitHub' }).getAttribute('href')).toBe('https://github.com/shanksoff/sentimentdash')
 })
+
+it('mentions the short-lived second version without mixing it in', async () => {
+  api['/api/track-record'] = { current: 'v3', versions: { v1, v2: { ...tally(40, 21, 0.55), from: '2026-12-24', to: '2026-12-31', months: [], stocks: [], recorded: null } } }
+  open('/track-record')
+  await screen.findByText(/It started from zero and has no results yet/)
+  screen.getByText(/It got 21 of 40 calls right \(53%, against 55% for a simple guess\), 24 December to 31 December 2026\. Those aren’t counted here/)
+})
