@@ -33,6 +33,17 @@ def test_daily_mood_survives_article_pruning(db):
     assert [float(r["score"]) for r in history] == [6.0, 6.0]
 
 
+def test_recovered_moods_are_added_once_and_never_replace_live_ones(raw_db):
+    """Two stretches from backups; a day the live pipeline already scored must win."""
+    database.run_migrations()
+    got = run_sql("SELECT COUNT(*), COUNT(DISTINCT date), COUNT(DISTINCT ticker), MIN(date)::text, MAX(date)::text, "
+                  "COUNT(*) FILTER (WHERE date BETWEEN '2026-08-06' AND '2026-09-09') FROM daily_sentiment")
+    assert got == [(1470, 57, 26, "2026-07-09", "2026-10-08", 0)]
+    run_sql("UPDATE daily_sentiment SET avg_score = 1 WHERE ticker = 'SPY' AND date = '2026-07-09'")
+    run_sql((database.MIGRATIONS_DIR / "002_recovered_moods.sql").read_text())
+    assert run_sql("SELECT avg_score::int FROM daily_sentiment WHERE ticker = 'SPY' AND date = '2026-07-09'") == [(1,)]
+
+
 def test_half_pruned_day_cannot_replace_a_full_one(db):
     day = NOW - timedelta(days=5)
     add_article("SPY", day, 10, "u1")
@@ -119,12 +130,13 @@ def test_migration_keeps_old_results_and_recomputes_them(raw_db):
             "VALUES ('SPY', %s, 'Avoid', 0.3, 0, TRUE)", (days[1],))
     add_article("SPY", NOW - timedelta(days=3), 9, "u1")
 
-    assert database.run_migrations() == ["001_data_correctness.sql"]
+    assert database.run_migrations() == sorted(f.name for f in database.MIGRATIONS_DIR.glob("*.sql"))
     conn_call(dd.resolve_outcomes)
     got = run_sql("SELECT as_of_date, outcome, correct, legacy_outcome, legacy_correct, model_version "
                   "FROM prediction_log")
     assert got == [(days[0], 1, False, 0, True, "v1")]
-    assert len(conn_call(dd.fetch_daily_sentiment, "SPY")) == 1
+    moods = conn_call(dd.fetch_daily_sentiment, "SPY")
+    assert len([m for m in moods if m["published_at"] > date(2026, 10, 8)]) == 1   # later than any recovered day
 
     assert database.run_migrations() == []  # safe on every restart
     assert run_sql("SELECT outcome FROM prediction_log") == [(1,)]
@@ -151,7 +163,7 @@ def test_two_processes_starting_together_migrate_once(raw_db):
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(3) as ex:
         results = list(ex.map(lambda _: database.run_migrations(), range(3)))
-    assert sorted(map(len, results)) == [0, 0, 1]
+    assert sorted(map(len, results)) == [0, 0, len(list(database.MIGRATIONS_DIR.glob("*.sql")))]
 
 
 def test_only_the_server_setup_turns_migrations_on():

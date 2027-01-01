@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from google.genai import errors
 
+import analytics
 import fetch_market_data as fmd
 import gemini_errors
 import main
@@ -161,7 +162,7 @@ def test_daily_run_finishes_without_ai(night, monkeypatch):
 
     scheduler.daily_run()
     logged = run_sql("SELECT ticker, as_of_date::text, model_version FROM prediction_log")
-    assert logged == [("SPY", "2026-12-24", "v2")]
+    assert logged == [("SPY", "2026-12-24", analytics.MODEL_VERSION)]
 
 
 # ── Market data ───────────────────────────────────────────────
@@ -282,8 +283,8 @@ def test_market_gives_each_stock_its_prices_mood_and_current_signal(api):
         main.rollup_daily_sentiment(conn)
     run_sql("INSERT INTO prediction_log (ticker, signal_date, signal, prob_up, as_of_date, model_version) VALUES "
             "('SPY', '2026-12-26', 'Avoid', 0.1, '2026-12-25', 'v1'),"
-            "('SPY', '2026-12-24', 'Hold', 0.5, '2026-12-23', 'v2'),"
-            "('SPY', '2026-12-25', 'Watch', 0.7, '2026-12-24', 'v2')")
+            "('SPY', '2026-12-24', 'Hold', 0.5, '2026-12-23', %(now)s),"
+            "('SPY', '2026-12-25', 'Watch', 0.7, '2026-12-24', %(now)s)", {"now": analytics.MODEL_VERSION})
     nvda, spy = api.get("/api/market").json()  # PLTR is in the table but not tracked
     assert len(spy["closes"]) == 22 and spy["closes"][-1] == 129.0 and spy["as_of"] == "2026-12-24"
     assert spy["daily"] == [{"date": "2026-12-24", "score": 8.0, "count": 1}]

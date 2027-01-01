@@ -21,7 +21,7 @@ const TERMS = [
 const LIMITS = [
   'Headlines are scored without reading the article, so tone can mislead.',
   'Some headlines mention a stock only in passing.',
-  'Mood history begins in late November 2026. That is too short to learn much from.',
+  'Daily mood is complete from 28 November 2026. Before that, only 9 July to 5 August and 10 September to 8 October survive, recovered from backups.',
   'It covers 26 of the largest US stocks and funds, not the whole market.',
 ]
 

@@ -141,7 +141,7 @@ Corners are continuous, like Apple's, with a normal rounded corner as the fallba
 
 **Mood-and-price map.** X is the one-week price change with zero in the middle. Y is the week's average mood, weighted by number of headlines, and its center line is the average of all stocks. Alphabet appears once (GOOGL). Dots are colored by price direction and labeled with their ticker. Labels never overlap: if there's no room, leave the label out and rely on the tooltip and the list below. The nearest dot within 28px takes the click, so crowded ones stay easy to hit. Each dot takes keyboard focus and opens its stock.
 
-**Price and mood chart.** Price line on top, daily mood bars below, sharing one time axis. Ranges are 1M, 3M (default) and 6M. Selecting a bar filters the headlines to that day. Mark where mood history starts. Indicators never appear here.
+**Price and mood chart.** Price line on top, daily mood bars below, sharing one time axis. Ranges are 1M, 3M (default) and 6M. Selecting a bar filters the headlines to that day. Mark where mood history starts, and label any gap of more than a week “No mood data”. Lines never cross missing data. Indicators never appear here.
 
 **Signal card.** In order: arrow and name (**Leaning up / Unclear / Leaning down**), chance of a rise, probability bar, "Can you trust it?" with its accuracy *and* the baseline, then the inputs it weighed most. News mood is always listed, even at 0%.
 

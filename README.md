@@ -12,7 +12,7 @@ Does the mood of the news say anything useful about stock prices? SentimentDash 
 
 - **The first model was worse than a simple guess.** It looked right 55% of the time. Re-checking all 2,854 calls against stored prices showed the real figure was 47%, against 52% for always guessing the more common direction.
 - **662 results had been stored wrong**, and most of the errors flattered the model. Every result now keeps the two prices it was judged on.
-- **News follows prices more than it predicts them.** Mood correlates 0.43 with the same day's price change (95% range 0.34 to 0.51), and only 0.12 with the next day's (0.02 to 0.22). This is an early result from 19 trading days.
+- **News follows prices more than it predicts them.** Mood correlates 0.43 with the same day's price change (95% range 0.38 to 0.48), and only 0.08 with the next day's (0.03 to 0.14). That covers 64 trading days between July and December 2026, in three separate stretches. The same-day link is almost identical in each one (0.46, 0.44 and 0.43). The next-day link only shows up in the last.
 
 Figures are from December 2026. The [Track record](https://sentimentdash.shanksoff.com/track-record) page shows current ones.
 

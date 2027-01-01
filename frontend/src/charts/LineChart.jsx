@@ -1,5 +1,5 @@
 import { shortDate } from '../lib/format'
-import { points, useWidth } from './helpers'
+import { lines, useWidth } from './helpers'
 import Numbers from './Numbers'
 
 const RIGHT = 56
@@ -33,10 +33,10 @@ export default function LineChart({ label, dates, series, format, axis = format,
               <text x={w} y={y(t.y) + 4} textAnchor="end">{t.label ?? axis(t.y)}</text>
             </g>
           ))}
-          {series.map(s => (
-            <polyline key={s.name} points={points(s.values, x, y)} fill="none" stroke={s.color}
+          {series.flatMap(s => lines(s.values, x, y).map((line, i) => (
+            <polyline key={`${s.name} ${i}`} points={line} fill="none" stroke={s.color}
               strokeWidth={s.thin ? 1.5 : 3} strokeDasharray={s.dash} strokeLinejoin="round" strokeLinecap="round" />
-          ))}
+          )))}
           <text x="0" y={height - 4}>{shortDate(dates[0])}</text>
           <text x={w - RIGHT} y={height - 4} textAnchor="end">{shortDate(dates.at(-1))}</text>
         </>}

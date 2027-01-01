@@ -55,7 +55,7 @@ function Error({ first }) {
   )
 }
 
-function Current({ now }) {
+function Current({ now, second }) {
   return (
     <section className="surface c12" aria-labelledby="current">
       <h2 id="current">The current model</h2>
@@ -63,6 +63,7 @@ function Current({ now }) {
         <p><span className="figure">{whole(now.accuracy)}</span> <span className="muted">right, against {whole(now.baseline_accuracy)} for a simple guess</span></p>
         <p className="muted">{count(now.correct)} of {count(now.total)} calls, {span(now)}. {now.total < 200 && 'That is too few to judge it yet.'}</p>
       </> : <p>It started from zero and has no results yet. Each signal is judged five trading days after it is made, so the first ones appear about a week after launch.</p>}
+      {second && <p className="small muted">A second version ran for only a few days, until older mood data was recovered and changed what the model learns from. It got {count(second.correct)} of {count(second.total)} calls right ({whole(second.accuracy)}, against {whole(second.baseline_accuracy)} for a simple guess), {span(second)}. Those aren’t counted here.</p>}
     </section>
   )
 }
@@ -82,7 +83,7 @@ function MoodLink() {
                 <p>{finding.text}</p>
                 <p className="small muted">
                   Correlation of daily news mood with price change, {longDate(data.from)} to {longDate(data.to)}: {data.same_day.days} trading days across all stocks.
-                  The bands are 95% ranges, worked out by resampling whole days because stocks tend to move together. This is an early result from a short period.
+                  The bands are 95% ranges, worked out by resampling whole days because stocks tend to move together. Some weeks are missing: scores used to be deleted after 30 days, and only part of the older ones could be recovered from backups.
                 </p>
               </div>
               <div className="c6">
@@ -138,7 +139,7 @@ export default function RecordPage() {
         {request.data ? <>
           {first?.total > 0 && <><Approaches first={first} /><Error first={first} /></>}
           <MoodLink />
-          <Current now={now} />
+          <Current now={now} second={request.data.current !== 'v2' && request.data.versions.v2} />
           {first?.total > 0 && <>
             <section className="surface c12" aria-labelledby="by-month">
               <h2 id="by-month">The first model, month by month</h2>
